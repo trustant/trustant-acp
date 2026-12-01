@@ -94,6 +94,11 @@ import { headerConnectionState } from "./connection-status";
 import { isChatNearBottom } from "./chat-scroll";
 import { HeaderActionButton } from "./HeaderActionButton";
 import { toolStatusPresentation } from "./tool-status";
+import {
+	classifyProviderError,
+	classifySendError,
+	type ProviderNotice,
+} from "./provider-error";
 
 // ---- view model -----------------------------------------------------------
 
@@ -236,6 +241,20 @@ export function ChatApp(): React.ReactElement {
 	const [activity, setActivity] = useState<ActivityState | null>(null);
 	const [elapsedSeconds, setElapsedSeconds] = useState(0);
 	const [error, setError] = useState<string | null>(null);
+	// WHY: provider failures (Ollama session quota, unreachable host, bad key)
+	// get their own actionable banner instead of the generic red error box,
+	// which before showed nothing at all for a failed Pi turn.
+	const [providerNotice, setProviderNotice] = useState<ProviderNotice | null>(
+		null,
+	);
+	// A failed send is routed to the provider banner only when it is clearly
+	// an auth/connection/quota problem; anything else stays a generic error.
+	// Only stable state setters are used, so callers need no extra deps.
+	function reportSendError(message: string): void {
+		const notice = classifySendError(message);
+		if (notice) setProviderNotice(notice);
+		else setError(message);
+	}
 	const [turns, setTurns] = useState<Turn[]>([]);
 	const [permission, setPermission] = useState<PendingPermission | null>(
 		null,
@@ -561,6 +580,9 @@ export function ChatApp(): React.ReactElement {
 				setConfigOptions(u.configOptions);
 				break;
 			case "session_info_update":
+				if (u.providerError) {
+					setProviderNotice(classifyProviderError(u.providerError.message));
+				}
 				if (u.activity) {
 					setActivity(u.activity);
 					setRunning(u.activity.active);
@@ -964,6 +986,7 @@ export function ChatApp(): React.ReactElement {
 			);
 			setBusy(true);
 			setError(null);
+			setProviderNotice(null);
 			// A stop from a previous step must not be read as cancelling this
 			// one.
 			cancelRequestedRef.current = false;
@@ -998,7 +1021,7 @@ export function ChatApp(): React.ReactElement {
 				// A stop can also surface as a rejection depending on where the
 				// turn was aborted; that is still a cancel, not a failure.
 				if (cancelRequestedRef.current) return "cancelled";
-				setError(String((e as Error).message ?? e));
+				reportSendError(String((e as Error).message ?? e));
 				return "failed";
 			} finally {
 				activeNotebookNodeRef.current = null;
@@ -1056,6 +1079,7 @@ export function ChatApp(): React.ReactElement {
 			timestamp: new Date().toISOString(),
 		});
 		setError(null);
+		setProviderNotice(null);
 		try {
 			// WHY: a leading `!` is an explicit user shell action, not agent
 			// context. Keeping it off sendPrompt prevents model/tool interception
@@ -1090,7 +1114,7 @@ export function ChatApp(): React.ReactElement {
 					},
 				]);
 			} else {
-				setError(message);
+				reportSendError(message);
 			}
 		} finally {
 			setRunning(false);
@@ -2288,6 +2312,31 @@ export function ChatApp(): React.ReactElement {
 					onRemove={(entry) => void removeRemoteNotebook(entry)}
 					onClose={() => setNotebookPanelOpen(false)}
 				/>
+			)}
+
+			{providerNotice && (
+				<div
+					className={`provider-notice provider-notice--${providerNotice.kind}`}
+					role="alert"
+				>
+					<div className="provider-notice__body">
+						<strong className="provider-notice__title">
+							{providerNotice.title}
+						</strong>
+						<span className="provider-notice__hint">{providerNotice.hint}</span>
+						<code className="provider-notice__detail">
+							{providerNotice.detail}
+						</code>
+					</div>
+					<button
+						type="button"
+						className="provider-notice__close"
+						aria-label="Dismiss"
+						onClick={() => setProviderNotice(null)}
+					>
+						×
+					</button>
+				</div>
 			)}
 
 			{error && (
