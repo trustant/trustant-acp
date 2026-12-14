@@ -186,6 +186,22 @@ Single JSON file, loaded at server start, hot-reloadable via the settings API. S
 - ~30 design tokens (`--text-muted`, `--background-modifier-border`, `--text-normal`, `--background-primary/secondary`, `--interactive-accent`, `--text-accent`, `--font-monospace`, `--color-red/green/yellow/orange`, `--line-height-normal`, …) live in a `theme.css` `:root` block with a `.theme-dark` / `prefers-color-scheme: dark` variant.
 - `.markdown-rendered` content styles style the react-markdown output.
 - The runtime `--ac-chat-font-size` var is set from `config.display.fontSize`.
+- **Host theme** (`web/theme-bridge.ts`, trustant/trustant#286). Standalone, the
+  chat follows `prefers-color-scheme`. Framed by the Trustant workbench, it takes
+  the workbench's light/dark choice: `?theme=light|dark` in the URL (applied
+  before React renders) and `{type: "trustant-theme", theme}` messages, heard
+  only from `window.parent`. The choice is `data-theme` on `<html>`;
+  `styles.css` maps `html[data-theme="light"|"dark"]` to the Trustant palette —
+  azure (accent: buttons, hover, focus), blue (notebook), teal green for
+  everything completed (`--ok`, `--run-done`: a tool's "completed" status,
+  "copied", finished notebook steps — `#0f766e` light, `#2dd4bf` dark), yellow
+  (warning, running), red only for errors and danger — which outranks `:root`
+  and the `prefers-color-scheme` block. Light: white everywhere (`--bg-alt`
+  too), black text, `#0284c7` buttons with white text (`--accent-ink` `#0369a1`
+  where the accent is a text colour). Dark: `#141d2b`, header `#1a2332`, white
+  text, `#38bdf8` accent with dark text. In the theme the header pickers (agent,
+  provider, model), header buttons and copy buttons turn azure on hover and
+  focus (`--accent-soft` tint), and focus rings are azure. `--ok` and `--danger` replace the hard-coded green and red.
 
 ## 9. Build & packaging
 
