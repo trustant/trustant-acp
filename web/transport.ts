@@ -70,6 +70,9 @@ export class AcpTransport {
 	private ws: WebSocket | null = null;
 	private readonly listeners = new Set<UpdateListener>();
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	private readonly reconnectListeners = new Set<() => void>();
+	// Set once a socket has opened, so a later open is known to be a reconnect.
+	private socketOpenedBefore = false;
 
 	constructor(base = "") {
 		// Empty base → same origin (the server serves this bundle).
@@ -141,11 +144,19 @@ export class AcpTransport {
 		return result;
 	}
 
+	/**
+	 * Resolves with the agent's stop reason ("end_turn", "cancelled", ...).
+	 * An older server that does not report one yields "end_turn".
+	 */
 	async sendPrompt(
 		sessionId: string,
 		content: PromptContent[],
-	): Promise<void> {
-		await this.call("/api/session/prompt", { sessionId, content });
+	): Promise<string> {
+		const res = await this.call<{ stopReason?: unknown }>(
+			"/api/session/prompt",
+			{ sessionId, content },
+		);
+		return typeof res.stopReason === "string" ? res.stopReason : "end_turn";
 	}
 
 	async cancel(sessionId: string): Promise<void> {
@@ -463,6 +474,16 @@ export class AcpTransport {
 		return () => this.listeners.delete(listener);
 	}
 
+	/**
+	 * Called when the update socket opens again after a drop. Updates sent
+	 * while it was down are not replayed, so the page re-syncs whatever state
+	 * it derives from them (trustant/trustant#315).
+	 */
+	onReconnect(listener: () => void): () => void {
+		this.reconnectListeners.add(listener);
+		return () => this.reconnectListeners.delete(listener);
+	}
+
 	private ensureSocket(): void {
 		if (this.ws && this.ws.readyState <= WebSocket.OPEN) return;
 
@@ -470,6 +491,13 @@ export class AcpTransport {
 			(this.base || location.origin).replace(/^http/, "ws") + "/ws";
 		const ws = new WebSocket(wsUrl);
 		this.ws = ws;
+
+		ws.addEventListener("open", () => {
+			if (this.socketOpenedBefore) {
+				for (const l of this.reconnectListeners) l();
+			}
+			this.socketOpenedBefore = true;
+		});
 
 		ws.addEventListener("message", (e) => {
 			let event: WsEvent;
