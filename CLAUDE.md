@@ -1,7 +1,7 @@
 # trustant-acp - LLM Developer Guide
 
 ## Overview
-`trustant-acp` is a standalone ACP client (local Node server + browser React UI) for AI agent interaction (Pi, Claude Code, Codex, custom agents) via the Agent Client Protocol. See [SPEC.md](SPEC.md) for the full specification — it is the source of truth.
+`trustant-acp` is a standalone ACP client (local Node server + browser React UI) for AI agent interaction (Pi, Hermes, custom agents) via the Agent Client Protocol. See [SPEC.md](SPEC.md) for the full specification — it is the source of truth.
 
 **Tech**: React 19, TypeScript, Node server, Agent Client Protocol (ACP)
 
@@ -12,7 +12,7 @@ src/
 ├── types/                       # Type definitions (no logic, no dependencies)
 │   ├── chat.ts                  # ChatMessage, MessageContent, PromptContent, AttachedFile, ActivePermission
 │   ├── session.ts               # ChatSession, SessionUpdate (12-type union), SessionInfo, Capabilities
-│   ├── agent.ts                 # AgentConfig, agent settings (Pi/Claude/Codex/Custom)
+│   ├── agent.ts                 # AgentConfig, agent settings (legacy Obsidian plugin types)
 │   └── errors.ts                # AcpError, ProcessError, ErrorInfo
 ├── acp/                         # ACP protocol (SDK dependency confined here)
 │   ├── acp-client.ts            # Process lifecycle, UI-facing API (AcpClient class)
@@ -287,10 +287,9 @@ interface ISettingsAccess {
 6. Wrap return object in `useMemo` if passed as dependency to other hooks
 
 ### Add Agent Type
-1. Add settings type in `types/agent.ts`
-2. Add config and defaults in `server/config-store.ts` (DEFAULT_CONFIG)
-3. Add API key injection in `services/session-helpers.ts`
-4. Update `ui/SettingsTab.ts` for configuration UI
+1. Add the entry to `server/config-store.ts` (DEFAULT_CONFIG) and `config.json`; a stored config gains it on load (`mergeAgents`)
+2. Set `apiKeyEnvVar` only if the agent takes its key from the environment (Hermes does not)
+3. Agent-specific gates (like Pi's endpoint probe) live in `web/ChatApp.tsx` `selectAgent`
 
 ### Modify Message Types
 1. Update `ChatMessage`/`MessageContent` in `types/chat.ts`
@@ -322,10 +321,11 @@ interface ISettingsAccess {
 **Session Management** (unstable): session/list, session/load, session/resume, session/fork
 
 **Agents** (see SPEC.md §10b/§10d):
-- Claude Code: `@agentclientprotocol/claude-agent-acp` (ANTHROPIC_API_KEY) — never shipped; installed on demand after the user accepts Anthropic's terms (`server/claude-install.ts`)
-- Codex: `@agentclientprotocol/codex-acp` (OPENAI_API_KEY)
 - Pi: `pi-acp` (PI_API_KEY) — the default agent
+- Hermes: `hermes acp` ([NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)) — no API key env var; model from `~/.hermes/config.yaml`
 - Custom: Any ACP-compatible agent
+
+Claude Code and Codex were removed (trustant/trustant#331): `config-store.ts` drops them from a stored config and maps their ids to the default agent.
 
 ---
 

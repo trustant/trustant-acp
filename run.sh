@@ -26,7 +26,7 @@
 # loaded BEFORE the server chdir()s into $ACP_DIR. The target checkout is user
 # content, so its own .env is never read — an app cannot inject or shadow
 # provider credentials. Keys already exported in the environment win over the
-# file, which is how externally-supplied keys (Claude, Pi) are passed through.
+# file, which is how externally-supplied keys (Pi) are passed through.
 #
 # Override the target with env vars:
 #   ACP_DIR=/path/to/app ACP_PORT=4097 ACP_ENV=/path/to/.env ./run.sh

@@ -28,7 +28,7 @@
  * starting the server, useful for quick verification.
  *
  * Run: npm run serve      (server)
- *      npm run acp -- --cli --agent claude "hello"   (one-shot)
+ *      npm run acp -- --cli --agent hermes "hello"   (one-shot)
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "http";
 import { readFile } from "fs/promises";
@@ -38,7 +38,7 @@ import { fileURLToPath } from "url";
 import { WebSocketServer, WebSocket } from "ws";
 import { AcpClient } from "../src/acp/acp-client";
 import type { SessionUpdate } from "../src/types/session";
-import { loadConfig, findConfigAgent } from "./config-store";
+import { loadConfig, findConfigAgent, resolveAgentId } from "./config-store";
 import { loadDotEnv } from "./secrets";
 import { buildRuntime, buildAgentConfig, agentWorkingDirectory } from "./acp-host";
 import { SessionStore } from "./session-store";
@@ -71,7 +71,7 @@ async function runCli(argv: string[]): Promise<void> {
 	// Only the explicitly-given secrets file; never the target directory's .env.
 	if (envPath) await loadDotEnv(envPath);
 	const config = await loadConfig(configPath);
-	const id = agentId ?? config.defaultAgentId;
+	const id = resolveAgentId(config, agentId ?? config.defaultAgentId);
 	const agent = findConfigAgent(config, id);
 	if (!agent) throw new Error(`Unknown agent "${id}"`);
 

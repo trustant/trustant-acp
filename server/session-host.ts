@@ -31,6 +31,7 @@ import type { SessionUpdate, InitializeResult } from "../src/types/session";
 import {
 	type StandaloneConfig,
 	findConfigAgent,
+	resolveAgentId,
 	resolveProjectDir,
 } from "./config-store";
 import { buildRuntime, buildAgentConfig } from "./acp-host";
@@ -114,6 +115,8 @@ export class SessionHost {
 	 * process first), so this doubles as a restart.
 	 */
 	async initialize(agentId: string, cwd?: string): Promise<InitializeResult> {
+		// A removed built-in (claude, codex) starts the default agent instead.
+		agentId = resolveAgentId(this.config, agentId);
 		const agent = findConfigAgent(this.config, agentId);
 		if (!agent) throw new Error(`Unknown agent "${agentId}"`);
 
@@ -181,6 +184,7 @@ export class SessionHost {
 	 * session operations that require a live connection.
 	 */
 	requireClient(agentId: string): AcpClient {
+		agentId = resolveAgentId(this.config, agentId);
 		const client = this.clients.get(agentId);
 		if (!client || !client.isInitialized()) {
 			throw new Error(

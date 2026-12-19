@@ -50,7 +50,7 @@ export function managedModelChoices(
 }
 
 /**
- * Only Trustant-managed Pi needs provider-prefix filtering. Codex, Claude,
+ * Only Trustant-managed Pi needs provider-prefix filtering. Hermes,
  * standalone Pi, and custom ACP agents must retain the complete model catalog
  * they advertised; applying Pi's filter globally hides their selectors.
  */

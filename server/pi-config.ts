@@ -18,7 +18,7 @@
 /**
  * Pi provider configuration + connectivity check.
  *
- * Unlike codex/claude (which have their own login CLIs), pi has no headless
+ * Pi has no headless
  * auth command. An OpenAI-compatible endpoint is configured through pi's own
  * native config files: models.json carries the endpoint/model catalog and
  * auth.json carries the credential. pi-acp discovers both through Pi, so no
