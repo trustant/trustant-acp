@@ -40,6 +40,7 @@ import type {
 	SessionInfo,
 } from "../src/types/session";
 import { AcpTransport, type AgentInfo } from "./transport";
+import { onAgentInstalled, requestAgentInstall } from "./install-bridge";
 import { modelChoicesForAgent } from "./model-options";
 import { copyText } from "./clipboard";
 import {
@@ -832,6 +833,17 @@ export function ChatApp(): React.ReactElement {
 
 			if (!id) return; // placeholder — leave chat disabled
 
+			// Listed but not installed (Hermes): the Trustant page installs it,
+			// shows the progress and reports back (install-bridge.ts).
+			const listed = await transport.getAgents().catch(() => null);
+			if (listed?.agents.some((a) => a.id === id && a.available === false)) {
+				setAgentId("");
+				if (!requestAgentInstall(id)) {
+					setError("This agent is not installed.");
+				}
+				return;
+			}
+
 			setBusy(true);
 			try {
 				if (id === "pi") {
@@ -881,6 +893,12 @@ export function ChatApp(): React.ReactElement {
 
 	// Auto-connect to the server's default agent (pi by default) once the agent
 	// catalog is loaded, so a new session starts on pi without a manual pick.
+	// The host finished installing an agent this chat asked for: connect to it.
+	useEffect(
+		() => onAgentInstalled((agent) => void selectAgent(agent)),
+		[selectAgent],
+	);
+
 	// Runs once; the user can still switch agents afterward.
 	useEffect(() => {
 		if (autoSelectedRef.current) return;

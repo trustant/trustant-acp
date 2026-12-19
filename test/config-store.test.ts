@@ -19,7 +19,11 @@ import { mkdtemp, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { describe, expect, it } from "vitest";
-import { buildAgentConfig, resolveLocalBin } from "../server/acp-host";
+import {
+	buildAgentConfig,
+	isAgentAvailable,
+	resolveLocalBin,
+} from "../server/acp-host";
 import {
 	DEFAULT_CONFIG,
 	findConfigAgent,
@@ -135,5 +139,16 @@ describe("resolveLocalBin", () => {
 		expect(resolveLocalBin("hermes", bin)).toBe(join(bin, "hermes"));
 		expect(resolveLocalBin("absent", bin)).toBe("absent");
 		expect(resolveLocalBin("/usr/bin/hermes", bin)).toBe("/usr/bin/hermes");
+	});
+});
+
+describe("isAgentAvailable", () => {
+	it("reports Hermes available only once its launcher is installed", async () => {
+		const bin = await mkdtemp(join(tmpdir(), "local-bin-"));
+		const hermes = { id: "hermes", command: "hermes" };
+		expect(isAgentAvailable(hermes, bin)).toBe(false);
+		expect(isAgentAvailable({ id: "pi", command: "pi-acp" }, bin)).toBe(true);
+		await writeFile(join(bin, "hermes"), "");
+		expect(isAgentAvailable(hermes, bin)).toBe(true);
 	});
 });

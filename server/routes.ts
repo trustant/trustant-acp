@@ -27,6 +27,7 @@ import type { SessionHost } from "./session-host";
 import type { SessionStore } from "./session-store";
 import type { StandaloneConfig } from "./config-store";
 import { listConfigAgents } from "./config-store";
+import { isAgentAvailable } from "./acp-host";
 import {
 	readPiConfig,
 	writePiProvider,
@@ -96,6 +97,7 @@ export const routes = {
 		agents: listConfigAgents(ctx.config).map((a) => ({
 			id: a.id,
 			displayName: a.displayName,
+			available: isAgentAvailable(a),
 		})),
 		defaultAgentId: ctx.config.defaultAgentId,
 		projectDir: ctx.host.projectDir(),

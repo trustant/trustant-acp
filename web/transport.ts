@@ -54,6 +54,8 @@ import type { ShellExecutionResult } from "../server/shell-executor";
 export interface AgentInfo {
 	id: string;
 	displayName: string;
+	/** false: listed but not installed yet (Hermes, installed on demand). */
+	available?: boolean;
 }
 
 export interface AgentsInfo {

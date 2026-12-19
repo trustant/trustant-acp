@@ -738,6 +738,13 @@ instead. (`server/pi-config.ts`.)
 connects directly. Its model selector is whatever it advertises over ACP, and
 tool approvals arrive as ordinary ACP permission requests (§6).
 
+Hermes is installed on demand by the host Trustant (trustant#331). `GET
+/api/agents` lists it with `available: false` until `~/.local/bin/hermes`
+exists; selecting it then posts `{type: "trustant-agent-install", agent}` to
+the parent page (`web/install-bridge.ts`), which runs the install and answers
+`{type: "trustant-agent-installed", agent}`, on which the chat connects.
+Standalone, with no parent page, the chat only says it is not installed.
+
 **Removed agents.** Claude Code and Codex are no longer built in
 (trustant/trustant#331), with their install/login routes. On load,
 `config-store.ts` drops `claude` and `codex` from a stored `agents` map, adds

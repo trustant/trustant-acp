@@ -52,6 +52,19 @@ export function resolveLocalBin(
 }
 
 /**
+ * Hermes is installed on demand (Trustant's Configure page, trustant#331),
+ * which puts its launcher in ~/.local/bin. Until then the agent is listed as
+ * not available, and selecting it asks the host page to install it.
+ */
+export function isAgentAvailable(
+	agent: { id: string; command: string },
+	binDir: string = join(homedir(), ".local", "bin"),
+): boolean {
+	if (agent.id !== "hermes" || agent.command !== "hermes") return true;
+	return existsSync(join(binDir, "hermes"));
+}
+
+/**
  * Build the runtime the ACP layer needs from the loaded config.
  *
  * `resolveSecret(id)` treats the secret id as an environment variable name and
