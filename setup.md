@@ -63,13 +63,13 @@ offline. Each adapter drives an underlying CLI that must also be on PATH.
 
 | Agent | Package(s) | CLI on PATH |
 |---|---|---|
-| Codex | `@openai/codex` + `@agentclientprotocol/codex-acp` | `codex` |
 | Pi | five lockstep `@earendil-works/pi-*` packages + Trustant `pi-acp` fork | `pi` |
 
-Claude Code is **not** installed by `setup.sh`: it is proprietary and this script
-also builds the published image. TruACP installs it on demand into
-`$TRUACP_CLAUDE_PREFIX` after the user accepts Anthropic's Commercial Terms
-(see [SPEC.md](SPEC.md) §10d); its pins live in `server/claude-version.ts`.
+Hermes Agent ([NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent))
+is **not** installed by this `setup.sh`: it is not an npm package. The Trustant
+setup installs the `hermes` binary into `~/.local/bin`; TruACP spawns
+`hermes acp` (a stdio ACP server) and Hermes takes its model from
+`~/.hermes/config.yaml`.
 
 Pi additionally gets two extensions to the `pi` CLI (not ACP adapters),
 registered by `pi install` rather than only copied by global npm:
@@ -96,9 +96,6 @@ adds `"session usage limit"` to the non-retryable provider-limit patterns in
 the one nested under `pi-coding-agent`, which is what agent sessions import).
 It is idempotent and fails setup if the expected anchor is missing.
 
-For Codex, `@zed-industries/codex-acp` is deprecated in favour of the
-`@agentclientprotocol` scope.
-
 ### The version manifest (`pi.version`)
 
 **Every package and version lives in [pi.version](pi.version) — none are
@@ -106,9 +103,6 @@ hardcoded in `setup.sh`.** Each line is a literal npm install spec,
 `<module>@<version>`; `#` comments and blank lines are ignored:
 
 ```
-# Codex — CLI + ACP adapter
-@openai/codex@0.144.6
-...
 @earendil-works/pi-ai@0.82.0
 @earendil-works/pi-tui@0.82.0
 @earendil-works/pi-agent-core@0.82.0
@@ -129,7 +123,7 @@ Trustant no longer builds, packages, or initializes a `pi` source fork.
 **Every entry must carry a version.** An unpinned spec would silently resolve to
 latest and break build reproducibility, so the script treats it as an error and
 aborts rather than falling back. A scoped name without a version
-(`@openai/codex`) is correctly detected as unpinned — the leading `@`
+(`@earendil-works/pi-ai`) is correctly detected as unpinned — the leading `@`
 of the scope is not mistaken for a version separator. A missing, empty, or
 comment-only manifest likewise aborts.
 
@@ -203,8 +197,8 @@ then stages the portable JavaScript bundle.
 ## What it does *not* do
 
 API keys are not handled here. Set them in `.env` (copy from
-[.env.example](.env.example)): `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-`PI_API_KEY`.
+[.env.example](.env.example)): `PI_API_KEY`. Hermes needs none: it reads
+`~/.hermes/config.yaml`.
 
 ## Next steps
 

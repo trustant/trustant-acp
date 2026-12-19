@@ -654,7 +654,7 @@ body {
 	color: var(--text);
 }
 
-/* Config / auth modals (pi endpoint, codex device-auth) */
+/* Config / auth modals (pi endpoint) */
 .modal-backdrop {
 	position: fixed;
 	inset: 0;
@@ -704,16 +704,6 @@ body {
 .modal-field a {
 	color: var(--accent-ink);
 	word-break: break-all;
-}
-.auth-code {
-	font-family: var(--mono);
-	font-size: 1.3rem;
-	letter-spacing: 0.15em;
-	padding: 0.4rem 0.6rem;
-	background: var(--bg-alt);
-	border-radius: 8px;
-	display: inline-block;
-	user-select: all;
 }
 .modal-actions {
 	display: flex;

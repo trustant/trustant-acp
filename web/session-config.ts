@@ -63,7 +63,7 @@ function findSelectOption(
 }
 
 /**
- * Normalize Pi, Codex, Claude, and custom ACP reasoning options by semantic
+ * Normalize Pi, Hermes, and custom ACP reasoning options by semantic
  * category. Adapter ids are only compatibility fallbacks because ACP agents
  * are free to choose their own stable config id.
  */
@@ -97,40 +97,6 @@ export function managedReasoningConfig(
 	return choices.length > 0 ? { option, choices } : null;
 }
 
-function managedWriteMode(
-	agentId: string,
-	configOptions: SessionConfigOption[],
-): {
-	option: Extract<SessionConfigOption, { type: "select" }>;
-	value: string;
-} | null {
-	const required =
-		agentId === "codex"
-			? { value: "agent-full-access", label: "agent-full-access" }
-			: agentId === "claude"
-				? { value: "bypassPermissions", label: "bypassPermissions" }
-				: null;
-	if (!required) return null;
-
-	const option = findSelectOption(configOptions, "mode", new Set(["mode"]));
-	if (!option) {
-		throw new Error(
-			`${agentId} compatibility error: the ACP adapter did not advertise a mode option required for ${required.label}.`,
-		);
-	}
-
-	const choice = flattenConfigSelectOptions(option.options).find(
-		(candidate) =>
-			candidate.value.toLowerCase() === required.value.toLowerCase(),
-	);
-	if (!choice) {
-		throw new Error(
-			`${agentId} compatibility error: the ACP adapter did not advertise the required ${required.label} mode.`,
-		);
-	}
-	return { option, value: choice.value };
-}
-
 function currentSelectValue(
 	configOptions: SessionConfigOption[],
 	optionId: string,
@@ -144,10 +110,9 @@ function currentSelectValue(
 /**
  * Apply deterministic managed defaults before the chat becomes ready.
  *
- * WHY: Codex `agent` and Claude `acceptEdits` still prompt for ordinary shell
- * commands. Trustant runs these agents inside its VM/pod isolation boundary,
- * so managed sessions deliberately select their advertised no-prompt modes
- * while leaving the global auto-allow switch disabled for custom agents.
+ * WHY: only reasoning effort is managed. Permission modes are left as the
+ * agent advertises them (Hermes and custom agents ask through ACP permission
+ * requests), and the global auto-allow switch stays disabled.
  */
 export async function applyManagedSessionConfig(args: {
 	agentId: string;
@@ -159,23 +124,6 @@ export async function applyManagedSessionConfig(args: {
 	) => Promise<SessionConfigOption[]>;
 }): Promise<ManagedSessionConfigResult> {
 	let configOptions = args.configOptions;
-
-	const writeMode = managedWriteMode(args.agentId, configOptions);
-	if (writeMode && writeMode.option.currentValue !== writeMode.value) {
-		configOptions = await args.setConfigOption(
-			writeMode.option.id,
-			writeMode.value,
-		);
-	}
-	if (
-		writeMode &&
-		currentSelectValue(configOptions, writeMode.option.id) !==
-			writeMode.value
-	) {
-		throw new Error(
-			`${args.agentId} compatibility error: the ACP adapter did not apply the required write mode.`,
-		);
-	}
 
 	const reasoning = managedReasoningConfig(configOptions);
 	if (!reasoning) {
@@ -224,8 +172,8 @@ function parseStoredReasoning(
 
 /**
  * Preferences are UI state rather than provider configuration. Browser
- * storage keeps them per agent across reconnects without rewriting Codex,
- * Claude, or Pi native configuration files.
+ * storage keeps them per agent across reconnects without rewriting the
+ * agents' native configuration files.
  */
 export function readReasoningPreference(
 	agentId: string,

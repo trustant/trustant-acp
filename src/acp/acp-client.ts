@@ -135,7 +135,7 @@ export function buildPiSessionRequestMeta(
 }
 
 // Pi owns MCP through its pinned adapter and credential-free .mcp.json.
-// Codex/Claude instead receive the same private host-selected servers through
+// Other agents (Hermes, custom) instead receive the same private host-selected servers through
 // ACP session parameters, which keeps credentials out of project files and
 // prevents agents from launching one-shot MCP processes manually.
 export function buildSessionMcpServers(
@@ -254,8 +254,8 @@ export class AcpClient {
 
 		// Prepare environment variables
 		const inheritedEnv: NodeJS.ProcessEnv = { ...process.env };
-		// WHY: these variables point at host-owned policy/configuration. Codex
-		// and Claude receive only the explicit MCP session contract; inheriting
+		// WHY: these variables point at host-owned policy/configuration. Agents
+		// other than Pi receive only the explicit MCP session contract; inheriting
 		// the host paths would let ordinary agent shell commands bypass it.
 		for (const name of [
 			"TRUSTANT_RUNTIME_CONFIG",
