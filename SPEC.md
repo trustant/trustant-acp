@@ -439,12 +439,14 @@ The agents and their adapters:
     (OpenAI, Brave, Parallel, Tavily, Exa, Perplexity, or Gemini), so it needs that
     provider's key configured in Pi before the web tools work — `setup.sh` installs
     the package but configures no credentials (see the API-keys bullet below).
-- The pinned `pi-mcp-adapter@2.11.0` is patched deterministically after
-  registration. A Streamable HTTP `Session not found` response closes only the
-  stale connection, reconnects to refresh tools/resources, and retries the
-  original tool call exactly once. Proxy, direct-tool, and MCP UI paths use the
-  same manager recovery. Setup validates the exact version and every source
-  target before writing, remains idempotent, and fails closed on source drift.
+- pi's own MCP client and `codemode` are turned off (`-builtin:mcp`,
+  `-builtin:codemode` in `extensions` of `~/.pi/agent/settings.json`); other
+  settings are kept. MCP servers are reached only through the adapter's `mcp`
+  tool, which the managed extension checks; it refuses `mcp__*` calls that are
+  not nested in an approved `mcp` call. In the managed runtime pi-acp passes
+  `--mcp-config <workspace>/.mcp.json` with `PI_MCP_CONFIG_MODE=exclusive`, so
+  only the servers Trustant generated are loaded, without an approval prompt
+  (trustant#338). The adapter recovers expired sessions itself.
 - Every installed `@earendil-works/pi-ai` copy of the pinned version (top-level
   and the one nested under `pi-coding-agent`) is patched after the global
   install: `"session usage limit"` joins the non-retryable provider-limit
@@ -493,9 +495,9 @@ Each line is a **literal npm install spec**, `<module>@<version>`. `#` comments
 and blank lines are ignored:
 
 ```
-@earendil-works/pi-coding-agent@0.82.0
-pi-mcp-adapter@2.11.0
-pi-web-access@0.13.0
+@earendil-works/pi-coding-agent@1.10.0
+pi-mcp-adapter@7.0.1
+pi-web-access@0.49.0
 ```
 
 **Every entry must be pinned.** An unpinned spec would silently resolve to latest
@@ -1150,7 +1152,7 @@ replies, tool output and environment values are never written.
 ## Upstream Pi runtime ownership (issue #71)
 
 This section supersedes earlier fork-specific Pi packaging language. Trustant
-uses the exact upstream `@earendil-works/pi-*` `0.82.0` package set recorded in
+uses the exact upstream `@earendil-works/pi-*` `1.10.0` package set recorded in
 `pi.version`; `setup.sh` must verify each reviewed SHA-512 value from
 `pi.integrity` before installation. The ACP repository must not contain a `pi`
 gitlink, build the Pi source tree, accept prebuilt `pi-packages`, or fall back to

@@ -171,6 +171,7 @@ describe("Trustant managed Pi runtime", () => {
 				version: 1 as const,
 				workbench: "/workbench/example",
 				extensionPaths: ["/runtime/trustant-runtime.ts"],
+				mcpConfigPath: "/workbench/example/.mcp.json",
 			},
 		};
 
@@ -186,6 +187,7 @@ describe("Trustant managed Pi runtime", () => {
 							paths: ["/runtime/trustant-runtime.ts"],
 						},
 						skills: { discover: true },
+						mcpConfig: "/workbench/example/.mcp.json",
 					},
 				},
 			},

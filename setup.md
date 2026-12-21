@@ -78,16 +78,13 @@ fetching, repo cloning, and PDF/video extraction. `pi-web-access` needs a search
 provider key (OpenAI, Brave, Tavily, Exa, …) configured in Pi before its tools
 work — this script installs the package but sets no credentials.
 
-The pinned `pi-mcp-adapter@2.11.0` receives one reviewed, version-guarded
-compatibility transform after registration. When a co-located Streamable HTTP
-MCP server such as Agentic React restarts, the adapter closes the connection
-holding the rejected session ID, creates a replacement connection (which
-refreshes tools and resources), and retries the original tool call exactly
-once. Proxy calls, direct tools, and MCP UI proxy calls share this manager path.
-The transform is idempotent, validates every expected source before writing,
-and fails setup if the installed version or source layout differs.
+pi's own MCP client and its `codemode` tool are turned off: the script adds
+`-builtin:mcp` and `-builtin:codemode` to `extensions` in
+`~/.pi/agent/settings.json` and keeps every other setting. MCP servers are
+reached through `pi-mcp-adapter`, which recovers by itself when a server restarts
+and forgets its sessions (trustant#338).
 
-The pinned `@earendil-works/pi-ai` is patched the same way right after the
+The pinned `@earendil-works/pi-ai` is patched right after the
 global install (trustant#206). Ollama Cloud answers HTTP 429 with "session usage
 limit" once the session quota is exhausted, and Pi's retry classifier treated
 every 429 as a transient rate limit, so the turn was retried three times. Setup
@@ -103,11 +100,14 @@ hardcoded in `setup.sh`.** Each line is a literal npm install spec,
 `<module>@<version>`; `#` comments and blank lines are ignored:
 
 ```
-@earendil-works/pi-ai@0.82.0
-@earendil-works/pi-tui@0.82.0
-@earendil-works/pi-agent-core@0.82.0
-@earendil-works/pi-storage-sqlite-node@0.82.0
-@earendil-works/pi-coding-agent@0.82.0
+@earendil-works/pi-ai@1.10.0
+@earendil-works/pi-tui@1.10.0
+@earendil-works/pi-agent-core@1.10.0
+@earendil-works/pi-schema@1.10.0
+@earendil-works/pi-telemetry@1.10.0
+@earendil-works/pi-codemode@1.10.0
+@earendil-works/pi-mcp@1.10.0
+@earendil-works/pi-coding-agent@1.10.0
 ```
 
 `setup.sh` reads the file, passes CLI/ACP specs to `npm install -g`, and registers

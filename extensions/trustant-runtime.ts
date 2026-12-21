@@ -476,7 +476,7 @@ export function managedMcpInvocation(
 			? input.tool.trim().toLowerCase().replaceAll("-", "_")
 			: undefined;
 	if (!requestedTool) {
-		// WHY: pi-mcp-adapter 2.11 emits `connect` during real capability
+		// WHY: pi-mcp-adapter emits `connect` during real capability
 		// bootstrap. trulongrun6 proved that treating it as global status left
 		// every required server "unlisted" and blocked all subsequent work.
 		if (connectedServer) {
@@ -519,6 +519,21 @@ export function managedMcpInvocation(
 		tool: normalizedTool,
 		args: jsonObject(input.args),
 	};
+}
+
+/**
+ * The policies below read calls of the `mcp` proxy only. The adapter runs an
+ * approved proxy call as a nested `mcp__<server>__<tool>` call, which passes.
+ * Any other `mcp__*` call did not go through the policies and is refused
+ * (trustant/trustant#338). Pi sets the parent id; the model cannot.
+ */
+export function managedUncheckedMcpToolBlockReason(
+	toolName: string,
+	approvedParent?: ManagedMcpInvocation,
+): string | undefined {
+	return toolName.startsWith("mcp__") && approvedParent?.mode !== "call"
+		? 'Trustant blocked this tool. Call MCP servers only through the mcp tool, for example mcp({tool:"<server>_<tool>", args:"{...}"}).'
+		: undefined;
 }
 
 export function trustantRuntimeSystemPrompt(
@@ -1602,6 +1617,20 @@ export default function trustantRuntimeExtension(
 
 	pi.on("tool_call", async (event, ctx) => {
 		const current = loadTrustantRuntimeManifest(ctx.cwd);
+		const uncheckedMcpReason = managedUncheckedMcpToolBlockReason(
+			event.toolName,
+			event.parentToolCallId
+				? pendingAttempts.get(event.parentToolCallId)?.invocation
+				: undefined,
+		);
+		if (uncheckedMcpReason) {
+			return { block: true, reason: uncheckedMcpReason };
+		}
+		if (event.toolName.startsWith("mcp__")) {
+			// WHY: the parent mcp call already passed every policy and records
+			// the attempt; checking or counting it twice would trip the circuit.
+			return undefined;
+		}
 		const invocation = managedMcpInvocation(
 			event.toolName,
 			event.input,

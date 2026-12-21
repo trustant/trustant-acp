@@ -132,6 +132,7 @@ export function buildAgentConfig(
 				version: 1,
 				workbench: managed.workbench.workspace,
 				extensionPaths: [managed.extensionPath],
+				mcpConfigPath: join(managed.workbench.workspace, ".mcp.json"),
 			};
 			// Pi's adapter consumes the credential-free .mcp.json. It receives
 			// only the safe manifest path so trustant-mcp-launch can resolve
@@ -139,6 +140,10 @@ export function buildAgentConfig(
 			base.env = {
 				...base.env,
 				TRUSTANT_MANAGED_RUNTIME: "1",
+				// The adapter reads mcpConfigPath and nothing else: servers in
+				// the user's or the project's own files are not started, and
+				// this one needs no project approval, which RPC cannot give.
+				PI_MCP_CONFIG_MODE: "exclusive",
 				TRUSTANT_RUNTIME_CONFIG: managed.runtimeConfigPath,
 				TRUSTANT_PI_EXTENSION_PATH: managed.extensionPath,
 				// Read by the extension before every provider request, so the

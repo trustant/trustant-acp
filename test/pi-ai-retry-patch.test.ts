@@ -17,7 +17,7 @@
 
 // trustant#206: setup.sh patches pi-ai's retry classifier so Ollama's 429
 // "session usage limit" is not retried. This runs the exact embedded transform
-// against a fixture shaped like the pinned pi-ai 0.82.0 layout.
+// against a fixture shaped like the pinned pi-ai 1.10.0 layout.
 
 import { execFileSync } from "child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
@@ -26,7 +26,7 @@ import { join } from "path";
 import { pathToFileURL } from "url";
 import { afterEach, describe, expect, it } from "vitest";
 
-// Excerpt of pi-ai 0.82.0 dist/utils/retry.js: same anchor, same classifier.
+// Excerpt of pi-ai 1.10.0 dist/utils/retry.js: same anchor, same classifier.
 const RETRY_JS = `function buildProviderErrorPattern(patterns) {
     return new RegExp(patterns.join("|"), "i");
 }
@@ -81,18 +81,18 @@ describe("setup.sh pi-ai retry patch (trustant#206)", () => {
 	function setupFixture() {
 		dir = mkdtempSync(join(tmpdir(), "pi-ai-retry-"));
 		const nodeModules = join(dir, "node_modules");
-		writePiAi(nodeModules, "0.82.0");
+		writePiAi(nodeModules, "1.10.0");
 		// Nested copy imported by pi-coding-agent's agent-session.
 		writePiAi(
 			join(nodeModules, "@earendil-works", "pi-coding-agent", "node_modules"),
-			"0.82.0",
+			"1.10.0",
 		);
 		// Another version (pi-mcp-adapter's dependency) must be left alone.
 		writePiAi(join(nodeModules, "pi-mcp-adapter", "node_modules"), "0.74.2");
 		const script = join(dir, "patch.cjs");
 		writeFileSync(script, extractPatch());
 		const run = () =>
-			execFileSync("node", [script, nodeModules, "0.82.0"], {
+			execFileSync("node", [script, nodeModules, "1.10.0"], {
 				encoding: "utf8",
 			});
 		return { nodeModules, run };
@@ -165,7 +165,7 @@ describe("setup.sh pi-ai retry patch (trustant#206)", () => {
 
 	it("fails closed when the anchor is missing", () => {
 		const { nodeModules, run } = setupFixture();
-		writePiAi(nodeModules, "0.82.0", "export const x = 1;\n");
+		writePiAi(nodeModules, "1.10.0", "export const x = 1;\n");
 		expect(run).toThrow(/expected one patch target/);
 	});
 });

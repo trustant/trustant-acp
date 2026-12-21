@@ -30,6 +30,7 @@ import {
 	managedGeneratedArtifactBlockReason,
 	managedActionWasCreated,
 	managedMcpInvocation,
+	managedUncheckedMcpToolBlockReason,
 	managedRedeployVerificationBlockReason,
 	managedRepeatedStreamTextDetected,
 	managedSecretAccessBlockReason,
@@ -463,6 +464,33 @@ describe("Trustant Pi runtime extension", () => {
 				["openserverless"],
 			),
 		).toBe(true);
+	});
+
+	it("refuses MCP tools that bypass the checked proxy", () => {
+		expect(managedUncheckedMcpToolBlockReason("mcp__redis")).toContain(
+			"only through the mcp tool",
+		);
+		expect(
+			managedUncheckedMcpToolBlockReason("mcp__redis__set"),
+		).toBeDefined();
+		expect(managedUncheckedMcpToolBlockReason("mcp")).toBeUndefined();
+		// The adapter's nested call of an approved mcp({tool}) passes; one under
+		// a status or list call does not.
+		expect(
+			managedUncheckedMcpToolBlockReason("mcp__redis__set", {
+				mode: "call",
+				server: "redis",
+				tool: "set",
+				args: {},
+			}),
+		).toBeUndefined();
+		expect(
+			managedUncheckedMcpToolBlockReason("mcp__redis__set", {
+				mode: "list",
+				server: "redis",
+				args: {},
+			}),
+		).toBeDefined();
 	});
 
 	it("normalizes the real pi-mcp-adapter proxy shape", () => {

@@ -73,25 +73,10 @@ describe("setup.sh Pi runtime sources", () => {
 		expect(setup).toContain(
 			'actual_integrity=$(npm view "$spec" dist.integrity)',
 		);
-		expect(setup).toContain(
-			'PI_MCP_ADAPTER_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/npm/node_modules/pi-mcp-adapter"',
-		);
-		expect(setup).toContain(
-			"/Session not found for MCP Streamable HTTP transport/i",
-		);
-		expect(setup).toContain("async callToolWithSessionRecovery(");
-		expect(setup).toContain(
-			"state.manager.callToolWithSessionRecovery(serverName, {",
-		);
-		expect(setup).toContain(
-			"state.manager.callToolWithSessionRecovery(spec.serverName, {",
-		);
-		expect(setup).toContain(
-			"options.manager.callToolWithSessionRecovery(options.serverName, {",
-		);
-		expect(setup).toContain(
-			"this is the single allowed retry",
-		);
+		// trustant#338: the adapter recovers expired sessions itself, and Pi's
+		// own MCP client and codemode stay off.
+		expect(setup).not.toContain("callToolWithSessionRecovery");
+		expect(setup).toContain('["builtin:mcp", "builtin:codemode"]');
 		// trustant#206: Ollama's 429 "session usage limit" must not be retried.
 		expect(setup).toContain("<<'PI_AI_RETRY_PATCH'");
 		expect(setup).toContain('join(dir, "dist", "utils", "retry.js")');
@@ -104,12 +89,15 @@ describe("setup.sh Pi runtime sources", () => {
 			"pi-ai",
 			"pi-tui",
 			"pi-agent-core",
-			"pi-storage-sqlite-node",
+			"pi-schema",
+			"pi-telemetry",
+			"pi-codemode",
+			"pi-mcp",
 			"pi-coding-agent",
 		]) {
-			expect(versions).toContain(`@earendil-works/${name}@0.82.0`);
+			expect(versions).toContain(`@earendil-works/${name}@1.10.0`);
 			expect(integrities).toContain(
-				`@earendil-works/${name}@0.82.0 sha512-`,
+				`@earendil-works/${name}@1.10.0 sha512-`,
 			);
 		}
 		expect(setup).not.toContain("PI_SOURCE_DIR");
