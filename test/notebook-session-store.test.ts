@@ -25,13 +25,16 @@ import {
 	NOTEBOOK_OUTPUT_PART_CHARS,
 	NOTEBOOK_SAVE_CHUNK_CHARS,
 	chunkNotebookRecords,
+	notebookStateDelta,
 	notebookStateToRecords,
 } from "../src/services/notebook";
 
 const dirs: string[] = [];
 
 afterEach(async () => {
-	await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true })));
+	await Promise.all(
+		dirs.splice(0).map((dir) => rm(dir, { recursive: true })),
+	);
 });
 
 function state(): NotebookSessionState {
@@ -149,7 +152,12 @@ describe("notebook session persistence", () => {
 					{
 						type: "output",
 						node: "missing",
-						output: { kind: "tool", id: "t", title: "x", status: "y" },
+						output: {
+							kind: "tool",
+							id: "t",
+							title: "x",
+							status: "y",
+						},
 					},
 				],
 				true,
@@ -159,6 +167,56 @@ describe("notebook session persistence", () => {
 		await expect(
 			s.appendNotebookChunk("session", "new", records.slice(1), true),
 		).rejects.toThrow(/^Conflict:/);
+	});
+
+	it("appends changes to the committed sidecar, and only to that one", async () => {
+		const { dir, store: s } = await store();
+		const saved = state();
+		await s.writeNotebookChunk(
+			"session",
+			"a",
+			notebookStateToRecords(saved),
+			true,
+		);
+		const next = state();
+		const output = next.nodes[0].outputs[0];
+		if (output.kind !== "assistant") throw new Error("unexpected");
+		output.text = "Answer, continued";
+		next.selectedNodeId = null;
+		const delta = notebookStateDelta(saved, next) ?? [];
+		const file = join(dir, "notebooks", "session.jsonl");
+		const before = await readFile(file, "utf8");
+		await s.appendNotebookDelta("session", "a", delta);
+		const after = await readFile(file, "utf8");
+		// Appended: what was there is untouched.
+		expect(after.startsWith(before)).toBe(true);
+		expect(await s.loadNotebookState("session")).toEqual(next);
+
+		await expect(
+			s.appendNotebookDelta("session", "other", delta),
+		).rejects.toThrow(/^Conflict:/);
+		await expect(
+			s.appendNotebookDelta("session", "a", [
+				{ type: "node", id: "x", kind: "input", prompt: "p" },
+			]),
+		).rejects.toThrow(/^Bad request:/);
+		await expect(
+			s.appendNotebookDelta("session", "a", [
+				{
+					type: "output",
+					node: "missing",
+					output: { kind: "tool", id: "t", title: "x", status: "y" },
+				},
+			]),
+		).rejects.toThrow(/^Bad request:/);
+		// A restarted server does not know what is on disk: full save needed.
+		await expect(
+			new SessionStore(dir).appendNotebookDelta("session", "a", delta),
+		).rejects.toThrow(/^Conflict:/);
+
+		// An append cut short by a crash loses that change only.
+		await writeFile(file, `${after}{"type":"output","node":"no`);
+		expect(await s.loadNotebookState("session")).toEqual(next);
 	});
 
 	it("reads a sidecar written before the chunked format, then replaces it", async () => {

@@ -39,6 +39,7 @@ import type {
 	NotebookIndexEntry,
 	NotebookIndexResponse,
 	NotebookMutationResponse,
+	NotebookRecord,
 	NotebookSessionState,
 	TemplateFrontMatter,
 } from "../src/types/notebook";
@@ -52,6 +53,7 @@ interface LocalTemplateResponse {
 import type { ShellExecutionResult } from "../server/shell-executor";
 import {
 	chunkNotebookRecords,
+	notebookStateDelta,
 	notebookStateToRecords,
 } from "../src/services/notebook";
 
@@ -75,6 +77,11 @@ export class AcpTransport {
 	/** Notebook saves run one after the other; see saveNotebookSession. */
 	private notebookSaveChain: Promise<void> = Promise.resolve();
 	private readonly notebookSaveSeq = new Map<string, number>();
+	/** What each session's sidecar holds, as last saved by this tab. */
+	private readonly notebookSaved = new Map<
+		string,
+		{ saveId: string; state: NotebookSessionState }
+	>();
 	private ws: WebSocket | null = null;
 	private readonly listeners = new Set<UpdateListener>();
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -315,25 +322,65 @@ export class AcpTransport {
 		// overtaken by a newer state before it starts is skipped.
 		const seq = (this.notebookSaveSeq.get(sessionId) ?? 0) + 1;
 		this.notebookSaveSeq.set(sessionId, seq);
-		const run = this.notebookSaveChain.catch(() => {}).then(async () => {
-			if (this.notebookSaveSeq.get(sessionId) !== seq) return;
-			const saveId = `${Date.now().toString(36)}-${seq}`;
-			const chunks = chunkNotebookRecords(notebookStateToRecords(state));
-			for (let i = 0; i < chunks.length; i++) {
-				// The first chunk is written, the others are appended.
-				await this.call(
-					i === 0
-						? "PUT /api/sessions/notebook"
-						: "/api/sessions/notebook/append",
-					{
-						sessionId,
-						saveId,
-						records: chunks[i],
-						last: i === chunks.length - 1,
-					},
-				);
-			}
-		});
+		const run = this.notebookSaveChain
+			.catch(() => {})
+			.then(async () => {
+				if (this.notebookSaveSeq.get(sessionId) !== seq) return;
+				const send = (
+					path: string,
+					saveId: string,
+					records: NotebookRecord[],
+					flags: { last?: boolean; delta?: boolean },
+				) => this.call(path, { sessionId, saveId, records, ...flags });
+				const append = "/api/sessions/notebook/append";
+				try {
+					// What only grew since the last save is appended to it; while
+					// a step streams that is nearly every save.
+					const saved = this.notebookSaved.get(sessionId);
+					const delta = saved
+						? notebookStateDelta(saved.state, state)
+						: null;
+					if (saved && delta) {
+						try {
+							for (const chunk of chunkNotebookRecords(delta)) {
+								await send(append, saved.saveId, chunk, {
+									delta: true,
+								});
+							}
+							saved.state = state;
+							return;
+						} catch (error) {
+							// The sidecar is no longer the one this tab saved:
+							// write it again below.
+							if (
+								!/^Conflict:/.test(
+									String((error as Error).message),
+								)
+							) {
+								throw error;
+							}
+						}
+					}
+					const saveId = `${Date.now().toString(36)}-${seq}`;
+					const chunks = chunkNotebookRecords(
+						notebookStateToRecords(state),
+					);
+					for (let i = 0; i < chunks.length; i++) {
+						// The first chunk is written, the others are appended.
+						await send(
+							i === 0 ? "PUT /api/sessions/notebook" : append,
+							saveId,
+							chunks[i],
+							{ last: i === chunks.length - 1 },
+						);
+					}
+					this.notebookSaved.set(sessionId, { saveId, state });
+				} catch (error) {
+					// What reached the disk is unknown: the next save is a full one.
+					this.notebookSaved.delete(sessionId);
+					throw error;
+				}
+			});
 		this.notebookSaveChain = run;
 		await run;
 	}

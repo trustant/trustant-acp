@@ -379,6 +379,14 @@ export const routes = {
 		ctx: RouteContext,
 		body: SaveNotebookSessionRequest,
 	): Promise<{ ok: true }> => {
+		if (body.delta) {
+			await ctx.store.appendNotebookDelta(
+				body.sessionId,
+				notebookSaveId(body),
+				body.records,
+			);
+			return { ok: true };
+		}
 		await ctx.store.appendNotebookChunk(
 			body.sessionId,
 			notebookSaveId(body),
@@ -399,8 +407,7 @@ export const routes = {
 	"POST /api/notebooks/load": async (
 		_ctx: RouteContext,
 		body: NotebookLoadRequest,
-	): Promise<NotebookDocumentResponse> =>
-		notebookGitHub.loadNotebook(body),
+	): Promise<NotebookDocumentResponse> => notebookGitHub.loadNotebook(body),
 
 	// `PUT /api/notebooks/save` is deliberately absent: its concurrency contract
 	// took a browser-supplied file SHA, which the working-copy model replaces —
@@ -413,8 +420,7 @@ export const routes = {
 	"POST /api/notebooks/remove": async (
 		_ctx: RouteContext,
 		body: NotebookRemoveRequest,
-	): Promise<NotebookMutationResponse> =>
-		notebookGitHub.removeNotebook(body),
+	): Promise<NotebookMutationResponse> => notebookGitHub.removeNotebook(body),
 
 	// ---- the workbench working copy ---------------------------------------
 	// A template is edited as template.md in the launched application's
@@ -422,7 +428,8 @@ export const routes = {
 
 	"POST /api/notebooks/local": async (
 		ctx: RouteContext,
-	): Promise<NotebookLocalResponse> => readLocalTemplate(ctx.host.projectDir()),
+	): Promise<NotebookLocalResponse> =>
+		readLocalTemplate(ctx.host.projectDir()),
 
 	// One-shot: true exactly once per TruACP process when Trustant asked for the
 	// working copy to run on first launch. See consumeNotebookBootstrap.
@@ -444,7 +451,11 @@ export const routes = {
 	): Promise<NotebookLocalResponse> => {
 		const projectDir = ctx.host.projectDir();
 		const existing = await readLocalTemplate(projectDir);
-		if (existing.exists && existing.frontMatter.edited && body.force !== true) {
+		if (
+			existing.exists &&
+			existing.frontMatter.edited &&
+			body.force !== true
+		) {
 			throw new Error(
 				"Conflict: the working copy has unsaved changes; confirm to replace it",
 			);
@@ -475,7 +486,11 @@ export const routes = {
 			...sanitizeTemplateFrontMatter(body.frontMatter),
 			edited: true,
 		};
-		return saveLocalTemplate(ctx.host.projectDir(), frontMatter, body.prompts);
+		return saveLocalTemplate(
+			ctx.host.projectDir(),
+			frontMatter,
+			body.prompts,
+		);
 	},
 
 	"PUT /api/notebooks/save-template": async (
@@ -488,7 +503,9 @@ export const routes = {
 			throw new Error("Bad request: there is no working copy to save");
 		}
 		if (!local.frontMatter.edited) {
-			throw new Error("Bad request: the working copy has no changes to save");
+			throw new Error(
+				"Bad request: the working copy has no changes to save",
+			);
 		}
 		const saved = await notebookGitHub.saveTemplate({
 			repository: local.frontMatter.repo,

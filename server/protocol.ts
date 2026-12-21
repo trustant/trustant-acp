@@ -238,6 +238,8 @@ export interface SaveNotebookSessionRequest extends NotebookSessionRequest {
 	saveId?: string;
 	records?: unknown[];
 	last?: boolean;
+	/** Append changes to the committed sidecar instead of continuing a save. */
+	delta?: boolean;
 }
 export interface NotebookSessionResponse {
 	state: NotebookSessionState | null;

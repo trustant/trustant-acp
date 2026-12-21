@@ -649,6 +649,114 @@ function notebookHead(
 	};
 }
 
+/**
+ * Add the records of one output, from the given offsets of its text and
+ * thoughts. `whole` keeps an empty assistant output: it is what marks a step
+ * as running.
+ */
+function pushOutputRecords(
+	records: NotebookRecord[],
+	node: string,
+	output: NotebookOutput,
+	textFrom: number,
+	thoughtsFrom: number,
+	whole: boolean,
+): void {
+	if (output.kind !== "assistant") {
+		records.push({ type: "output", node, output });
+		return;
+	}
+	const part = NOTEBOOK_OUTPUT_PART_CHARS;
+	const text = output.text.slice(textFrom);
+	const thoughts = output.thoughts.slice(thoughtsFrom);
+	const length = Math.max(text.length, thoughts.length);
+	for (let at = 0; (whole && at === 0) || at < length; at += part) {
+		records.push({
+			type: "output",
+			node,
+			output: {
+				kind: "assistant",
+				id: output.id,
+				text: text.slice(at, at + part),
+				thoughts: thoughts.slice(at, at + part),
+			},
+		});
+	}
+}
+
+/**
+ * The records to APPEND to a sidecar holding `saved` so that it holds `next`,
+ * or null when it must be written again from the start.
+ *
+ * WHY (trustant/trustant#340): while a step streams, the state changes many
+ * times a second and only grows: more text, another tool call, a new status.
+ * Appending that is a few bytes; rewriting the notebook each time is all of
+ * it. Anything else (a step added, removed, moved or edited, an output
+ * dropped or rewritten) is not an append, and is saved in full.
+ */
+export function notebookStateDelta(
+	saved: NotebookSessionState,
+	next: NotebookSessionState,
+): NotebookRecord[] | null {
+	if (saved.nodes.length !== next.nodes.length) return null;
+	const records: NotebookRecord[] = [];
+	const head = notebookHead(next, next.selectedNodeId);
+	if (
+		JSON.stringify(head) !==
+		JSON.stringify(notebookHead(saved, saved.selectedNodeId))
+	) {
+		records.push(head);
+	}
+	for (let n = 0; n < next.nodes.length; n++) {
+		const before = saved.nodes[n];
+		const node = next.nodes[n];
+		if (
+			before.id !== node.id ||
+			before.kind !== node.kind ||
+			before.prompt !== node.prompt ||
+			before.outputs.length > node.outputs.length
+		) {
+			return null;
+		}
+		for (let o = 0; o < node.outputs.length; o++) {
+			const was = before.outputs[o];
+			const output = node.outputs[o];
+			if (!was) {
+				pushOutputRecords(records, node.id, output, 0, 0, true);
+			} else if (was === output) {
+				continue;
+			} else if (was.kind !== output.kind || was.id !== output.id) {
+				return null;
+			} else if (
+				was.kind === "assistant" &&
+				output.kind === "assistant"
+			) {
+				if (
+					!output.text.startsWith(was.text) ||
+					!output.thoughts.startsWith(was.thoughts)
+				) {
+					return null;
+				}
+				pushOutputRecords(
+					records,
+					node.id,
+					output,
+					was.text.length,
+					was.thoughts.length,
+					false,
+				);
+			} else if (
+				was.kind === "tool" &&
+				output.kind === "tool" &&
+				(was.title !== output.title || was.status !== output.status)
+			) {
+				records.push({ type: "output", node: node.id, output });
+			}
+		}
+	}
+	return records;
+}
+
 /** Split a state into records; a long assistant output becomes several. */
 export function notebookStateToRecords(
 	state: NotebookSessionState,
@@ -656,7 +764,6 @@ export function notebookStateToRecords(
 	const records: NotebookRecord[] = [
 		notebookHead(state, state.selectedNodeId),
 	];
-	const part = NOTEBOOK_OUTPUT_PART_CHARS;
 	for (const node of state.nodes) {
 		records.push({
 			type: "node",
@@ -665,25 +772,7 @@ export function notebookStateToRecords(
 			prompt: node.prompt,
 		});
 		for (const output of node.outputs) {
-			if (output.kind !== "assistant") {
-				records.push({ type: "output", node: node.id, output });
-				continue;
-			}
-			const length = Math.max(output.text.length, output.thoughts.length);
-			// An empty output still gets its record: it is what marks a step
-			// as running.
-			for (let at = 0; at === 0 || at < length; at += part) {
-				records.push({
-					type: "output",
-					node: node.id,
-					output: {
-						kind: "assistant",
-						id: output.id,
-						text: output.text.slice(at, at + part),
-						thoughts: output.thoughts.slice(at, at + part),
-					},
-				});
-			}
+			pushOutputRecords(records, node.id, output, 0, 0, true);
 		}
 	}
 	return records;
@@ -761,10 +850,15 @@ export function notebookRecordsToState(
 	if (!first || first.type !== "head") {
 		throw new Error("Bad request: notebook save must start with its head");
 	}
+	// Records after the first save are amendments appended by later saves
+	// (see notebookStateDelta): a head replaces the head, an output record
+	// extends an assistant output or replaces a tool output of the same id.
+	let head = first;
 	const nodes = new Map<string, NotebookNode>();
 	for (const item of rest) {
 		if (item.type === "head") {
-			throw new Error("Bad request: duplicate notebook head");
+			head = item;
+			continue;
 		}
 		if (item.type === "node") {
 			if (nodes.has(item.id)) {
@@ -781,23 +875,22 @@ export function notebookRecordsToState(
 		const node = nodes.get(item.node);
 		if (!node) throw new Error("Bad request: notebook output without node");
 		const output = item.output;
-		const started =
-			output.kind === "assistant"
-				? node.outputs.find(
-						(candidate) =>
-							candidate.kind === "assistant" &&
-							candidate.id === output.id,
-					)
-				: undefined;
+		const at = node.outputs.findIndex(
+			(candidate) =>
+				candidate.kind === output.kind && candidate.id === output.id,
+		);
+		const started = at < 0 ? undefined : node.outputs[at];
 		if (started?.kind === "assistant" && output.kind === "assistant") {
 			started.text += output.text;
 			started.thoughts += output.thoughts;
+		} else if (started) {
+			node.outputs[at] = { ...output };
 		} else {
 			node.outputs.push({ ...output });
 		}
 	}
 	return normalizeNotebookSessionState({
-		...first,
+		...head,
 		version: 1,
 		nodes: [...nodes.values()],
 	});

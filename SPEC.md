@@ -1064,7 +1064,10 @@ chunks (trustant/trustant#340): the PUT writes the first chunk to a temporary
 file, each append adds one, and the chunk with `last: true` validates the
 assembled state and renames it to `notebooks/<sessionId>.jsonl`. A long
 assistant output is split into records of at most 100,000 characters, so a long
-step no longer makes the save fail. The sidecar
+step no longer makes the save fail. After a full save, a save that only adds
+to it (streamed text, a tool call, a status, the selection) is appended to the
+committed file with `delta: true`; anything else, or a `Conflict` answer, is a
+full save again. The sidecar
 contains notebook/ad-hoc nodes, execution outputs, selection, dirty state, and
 the provenance block, but no credentials. A fork copies this sidecar. New
 sessions start without one.

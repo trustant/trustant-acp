@@ -77,6 +77,15 @@ export class SessionStore {
 	private readonly notebookWriteLocks = new Map<string, Promise<void>>();
 	/** The save in progress of each session: appends must name it. */
 	private readonly notebookSaves = new Map<string, string>();
+	/**
+	 * The save each sidecar on disk was committed by, and its node ids: what a
+	 * later append of changes must name and may refer to. In memory only, so
+	 * after a restart the first save of a session is a full one.
+	 */
+	private readonly notebookCommitted = new Map<
+		string,
+		{ saveId: string; nodes: Set<string> }
+	>();
 	private notebookSaveSeq = 0;
 
 	constructor(dataDir: string) {
@@ -142,7 +151,8 @@ export class SessionStore {
 		if (cwd) sessions = sessions.filter((s) => s.cwd === cwd);
 		return [...sessions].sort(
 			(a, b) =>
-				new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+				new Date(b.updatedAt).getTime() -
+				new Date(a.updatedAt).getTime(),
 		);
 	}
 
@@ -192,7 +202,9 @@ export class SessionStore {
 	}
 
 	/** Load message history, or null when absent/invalid. */
-	async loadSessionMessages(sessionId: string): Promise<ChatMessage[] | null> {
+	async loadSessionMessages(
+		sessionId: string,
+	): Promise<ChatMessage[] | null> {
 		let text: string;
 		try {
 			text = await readFile(this.sessionFilePath(sessionId), "utf8");
@@ -202,7 +214,8 @@ export class SessionStore {
 		}
 		try {
 			const data = JSON.parse(text) as SessionMessagesFile;
-			if (data.version !== 1 || !Array.isArray(data.messages)) return null;
+			if (data.version !== 1 || !Array.isArray(data.messages))
+				return null;
 			return data.messages.map((m) => ({
 				id: m.id,
 				role: m.role,
@@ -258,10 +271,49 @@ export class SessionStore {
 	}
 
 	private static parseNotebookLines(text: string): NotebookRecord[] {
-		return text
-			.split("\n")
+		const lines = text.split("\n");
+		// Every record ends with a newline. Text after the last one is an
+		// append cut short by a crash: dropping it loses that change only.
+		lines.pop();
+		return lines
 			.filter(Boolean)
 			.map((line) => normalizeNotebookRecord(JSON.parse(line)));
+	}
+
+	/**
+	 * APPEND changes to the committed sidecar (notebookStateDelta). Refused
+	 * with a Conflict when the sidecar is not the one the caller last saved
+	 * (another tab, a restart): the caller then saves in full.
+	 */
+	async appendNotebookDelta(
+		sessionId: string,
+		saveId: string,
+		records: unknown,
+	): Promise<void> {
+		const lines = SessionStore.notebookLines(records);
+		await this.notebookLocked(sessionId, async () => {
+			const committed = this.notebookCommitted.get(sessionId);
+			if (
+				!committed ||
+				committed.saveId !== saveId ||
+				this.notebookSaves.has(sessionId)
+			) {
+				throw new Error(
+					"Conflict: the notebook on disk is not the one last saved",
+				);
+			}
+			for (const item of records as unknown[]) {
+				const change = normalizeNotebookRecord(item);
+				if (
+					change.type === "node" ||
+					(change.type === "output" &&
+						!committed.nodes.has(change.node))
+				) {
+					throw new Error("Bad request: invalid notebook change");
+				}
+			}
+			await appendFile(this.notebookFilePath(sessionId), lines);
+		});
 	}
 
 	/**
@@ -279,9 +331,12 @@ export class SessionStore {
 		const lines = SessionStore.notebookLines(records);
 		await this.notebookLocked(sessionId, async () => {
 			await mkdir(this.notebooksDir, { recursive: true });
-			await writeFile(this.notebookFilePath(sessionId, "jsonl.tmp"), lines);
+			await writeFile(
+				this.notebookFilePath(sessionId, "jsonl.tmp"),
+				lines,
+			);
 			this.notebookSaves.set(sessionId, saveId);
-			if (last) await this.commitNotebookSave(sessionId);
+			if (last) await this.commitNotebookSave(sessionId, saveId);
 		});
 	}
 
@@ -303,16 +358,21 @@ export class SessionStore {
 				this.notebookFilePath(sessionId, "jsonl.tmp"),
 				lines,
 			);
-			if (last) await this.commitNotebookSave(sessionId);
+			if (last) await this.commitNotebookSave(sessionId, saveId);
 		});
 	}
 
 	/** Validate the assembled save, then put it in place atomically. */
-	private async commitNotebookSave(sessionId: string): Promise<void> {
+	private async commitNotebookSave(
+		sessionId: string,
+		saveId: string,
+	): Promise<void> {
 		const tmp = this.notebookFilePath(sessionId, "jsonl.tmp");
 		this.notebookSaves.delete(sessionId);
+		this.notebookCommitted.delete(sessionId);
+		let state: NotebookSessionState;
 		try {
-			notebookRecordsToState(
+			state = notebookRecordsToState(
 				SessionStore.parseNotebookLines(await readFile(tmp, "utf8")),
 			);
 		} catch (error) {
@@ -321,6 +381,10 @@ export class SessionStore {
 		}
 		await rename(tmp, this.notebookFilePath(sessionId));
 		await rm(this.notebookFilePath(sessionId, "json"), { force: true });
+		this.notebookCommitted.set(sessionId, {
+			saveId,
+			nodes: new Set(state.nodes.map((node) => node.id)),
+		});
 	}
 
 	/** Save a whole state through the same write-then-append path. */
@@ -335,9 +399,19 @@ export class SessionStore {
 		for (let i = 0; i < chunks.length; i++) {
 			const last = i === chunks.length - 1;
 			if (i === 0) {
-				await this.writeNotebookChunk(sessionId, saveId, chunks[i], last);
+				await this.writeNotebookChunk(
+					sessionId,
+					saveId,
+					chunks[i],
+					last,
+				);
 			} else {
-				await this.appendNotebookChunk(sessionId, saveId, chunks[i], last);
+				await this.appendNotebookChunk(
+					sessionId,
+					saveId,
+					chunks[i],
+					last,
+				);
 			}
 		}
 	}
@@ -357,7 +431,10 @@ export class SessionStore {
 		}
 		try {
 			const value = JSON.parse(
-				await readFile(this.notebookFilePath(sessionId, "json"), "utf8"),
+				await readFile(
+					this.notebookFilePath(sessionId, "json"),
+					"utf8",
+				),
 			);
 			return normalizeNotebookSessionState(value);
 		} catch (error) {
@@ -377,6 +454,7 @@ export class SessionStore {
 
 	async deleteNotebookState(sessionId: string): Promise<void> {
 		this.notebookSaves.delete(sessionId);
+		this.notebookCommitted.delete(sessionId);
 		for (const ext of ["jsonl", "jsonl.tmp", "json"]) {
 			await rm(this.notebookFilePath(sessionId, ext), { force: true });
 		}
