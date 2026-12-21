@@ -65,24 +65,6 @@ export const DEFAULT_CONFIG: StandaloneConfig = {
 	defaultAgentId: "pi",
 	nodePath: "",
 	agents: {
-		claude: {
-			id: "claude",
-			displayName: "Claude Code",
-			// Resolved at spawn time to the on-demand install (see
-			// claude-install.ts); Claude Code is never shipped or fetched via npx.
-			command: "claude-agent-acp",
-			args: [],
-			env: [],
-			apiKeyEnvVar: "ANTHROPIC_API_KEY",
-		},
-		codex: {
-			id: "codex",
-			displayName: "Codex",
-			command: "npx",
-			args: ["-y", "@agentclientprotocol/codex-acp"],
-			env: [],
-			apiKeyEnvVar: "OPENAI_API_KEY",
-		},
 		pi: {
 			id: "pi",
 			displayName: "Pi",
@@ -94,6 +76,15 @@ export const DEFAULT_CONFIG: StandaloneConfig = {
 			env: [],
 			apiKeyEnvVar: "PI_API_KEY",
 		},
+		hermes: {
+			id: "hermes",
+			displayName: "Hermes",
+			// `hermes acp` is Hermes Agent's stdio ACP server. No apiKeyEnvVar:
+			// Hermes reads its model and credentials from ~/.hermes/config.yaml.
+			command: "hermes",
+			args: ["acp"],
+			env: [],
+		},
 	},
 	customAgents: [],
 	permissions: { autoAllow: false },
@@ -101,21 +92,65 @@ export const DEFAULT_CONFIG: StandaloneConfig = {
 };
 
 /**
+ * Built-in agents that are no longer shipped (trustant/trustant#331). Stored
+ * configs and saved sessions may still name them.
+ */
+export const REMOVED_AGENT_IDS: readonly string[] = ["claude", "codex"];
+
+/**
+ * Stored `agents` with the removed built-ins dropped and the missing defaults
+ * appended. WHY: a config.json written before a built-in existed would
+ * otherwise hide it (Hermes), and one written before a built-in was removed
+ * would keep offering an agent that can no longer start.
+ */
+function mergeAgents(
+	stored: Record<string, ConfigAgent> | undefined,
+): Record<string, ConfigAgent> {
+	const agents: Record<string, ConfigAgent> = {};
+	for (const [id, agent] of Object.entries(stored ?? {})) {
+		if (!REMOVED_AGENT_IDS.includes(id)) agents[id] = agent;
+	}
+	for (const [id, agent] of Object.entries(DEFAULT_CONFIG.agents)) {
+		if (!agents[id]) agents[id] = agent;
+	}
+	return agents;
+}
+
+/**
  * Deep-merge a partial parsed config over the defaults. Only known keys are
- * honored; `agents` and `customAgents` fully replace their defaults when
- * present so a user can define a different agent set.
+ * honored; stored `agents` override the defaults per id (see mergeAgents) and
+ * `customAgents` fully replaces its default when present.
  */
 function mergeConfig(raw: unknown): StandaloneConfig {
 	const r = (raw ?? {}) as Partial<StandaloneConfig>;
-	return {
+	const config: StandaloneConfig = {
 		server: { ...DEFAULT_CONFIG.server, ...(r.server ?? {}) },
 		defaultAgentId: r.defaultAgentId ?? DEFAULT_CONFIG.defaultAgentId,
 		nodePath: r.nodePath ?? DEFAULT_CONFIG.nodePath,
-		agents: r.agents ?? DEFAULT_CONFIG.agents,
+		agents: mergeAgents(r.agents),
 		customAgents: r.customAgents ?? DEFAULT_CONFIG.customAgents,
 		permissions: { ...DEFAULT_CONFIG.permissions, ...(r.permissions ?? {}) },
 		windows: { ...DEFAULT_CONFIG.windows, ...(r.windows ?? {}) },
 	};
+	config.defaultAgentId = resolveAgentId(config, config.defaultAgentId);
+	return config;
+}
+
+/**
+ * Map the id of a removed built-in (a stored default, a saved session's agent,
+ * a stale browser tab) to the default agent, so it starts Pi instead of
+ * failing with "Unknown agent". Any other id is returned unchanged.
+ */
+export function resolveAgentId(
+	config: StandaloneConfig,
+	agentId: string,
+): string {
+	if (!REMOVED_AGENT_IDS.includes(agentId)) return agentId;
+	if (findConfigAgent(config, agentId)) return agentId; // a custom agent
+	const fallback = config.defaultAgentId;
+	return fallback !== agentId && findConfigAgent(config, fallback)
+		? fallback
+		: DEFAULT_CONFIG.defaultAgentId;
 }
 
 /**
@@ -134,7 +169,7 @@ export async function loadConfig(configPath: string): Promise<StandaloneConfig> 
 		return mergeConfig(JSON.parse(text));
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-			return { ...DEFAULT_CONFIG };
+			return mergeConfig({});
 		}
 		throw new Error(
 			`Failed to load config from ${abs}: ${(err as Error).message}`,

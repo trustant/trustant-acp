@@ -4,6 +4,8 @@
 
 Obsidian plugin for AI agent interaction via ACP. `useAgent` facade hook composes sub-hooks (`useAgentSession` + `useAgentMessages`) and subscribes to a single `onSessionUpdate` channel. `ChatPanel` orchestrates hooks and renders children directly. Services are injected via React Context. ACP protocol details are isolated in the `acp/` layer.
 
+This file describes the legacy Obsidian plugin layer under `src/`, which keeps its own agent settings types. The shipped TruACP (`server/` + `web/`, see [SPEC.md](SPEC.md)) has two built-in agents: **Pi** (`pi-acp`, default) and **Hermes** (`hermes acp`); Claude Code and Codex were removed (trustant/trustant#331).
+
 ## Directory Structure
 
 ```

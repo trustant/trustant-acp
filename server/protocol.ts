@@ -48,7 +48,10 @@ import type {
 
 /** GET /api/agents → configured agents + which is default. */
 export interface AgentsResponse {
-	agents: Array<Pick<ConfigAgent, "id" | "displayName">>;
+	/** `available: false`: listed but not installed yet (Hermes, on demand). */
+	agents: Array<
+		Pick<ConfigAgent, "id" | "displayName"> & { available: boolean }
+	>;
 	defaultAgentId: string;
 	projectDir: string;
 }

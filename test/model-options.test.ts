@@ -84,7 +84,7 @@ describe("managed model choices", () => {
 			),
 		).toEqual(["trustant/qwen"]);
 		expect(
-			modelChoicesForAgent(option, "codex", null).map(
+			modelChoicesForAgent(option, "hermes", null).map(
 				(choice) => choice.value,
 			),
 		).toEqual(["trustant/qwen", "openai/gpt-5"]);

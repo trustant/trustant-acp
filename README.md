@@ -38,8 +38,12 @@ Secrets are read from `$WORKBENCH_DIR/.env`, loaded before the server changes in
 the target directory. The target app's own `.env` is **not** read — that checkout is
 user content, and reading it would let an app shadow provider credentials. Keys
 already exported in your environment take precedence over the file, so externally
-supplied keys (e.g. Claude, Pi) work without touching it. The file is optional; if
+supplied keys (e.g. Pi) work without touching it. The file is optional; if
 it is missing you get a warning and keys must come from the environment.
+
+The built-in agents are **Pi** (`pi-acp`, the default) and **Hermes**
+(`hermes acp`, [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent),
+configured in `~/.hermes/config.yaml`); custom ACP agents go in `config.json`.
 
 It is recommended you have Trustant up and running.
 

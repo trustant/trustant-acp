@@ -195,7 +195,7 @@ describe("Trustant managed Pi runtime", () => {
 		).toThrow("outside the selected workbench");
 	});
 
-	it("passes managed MCP servers to Codex and Claude but keeps Pi on its proxy", () => {
+	it("passes managed MCP servers to Hermes but keeps Pi on its proxy", () => {
 		const servers = [
 			{
 				name: "react",
@@ -206,10 +206,10 @@ describe("Trustant managed Pi runtime", () => {
 		];
 		expect(
 			buildSessionMcpServers({
-				id: "codex",
-				displayName: "Codex",
-				command: "codex-acp",
-				args: [],
+				id: "hermes",
+				displayName: "Hermes",
+				command: "hermes",
+				args: ["acp"],
 				workingDirectory: "/workbench/example",
 				mcpServers: servers,
 			}),

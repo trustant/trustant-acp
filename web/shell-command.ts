@@ -28,7 +28,7 @@ export function classifyComposerSubmission(input: string): ComposerSubmission {
 	const text = input.trim();
 	// WHY: classification happens before any ACP call so an explicit leading
 	// `!` can bypass every agent equally; embedded exclamation marks remain
-	// ordinary prompt text for Pi, Codex, Claude and custom agents.
+	// ordinary prompt text for Pi, Hermes and custom agents.
 	if (text.startsWith("!")) {
 		return {
 			kind: "shell",

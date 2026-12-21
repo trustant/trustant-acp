@@ -64,8 +64,8 @@ function memoryStorage() {
 describe("managed reasoning configuration", () => {
 	it.each([
 		["thought_level", "Pi"],
-		["reasoning_effort", "Codex"],
-		["effort", "Claude"],
+		["reasoning_effort", "compat id"],
+		["effort", "compat id"],
 	])("normalizes %s and exposes only High/Extra high", (id) => {
 		const config = managedReasoningConfig([
 			selectOption(id, "thought_level", "medium", [
@@ -172,77 +172,8 @@ describe("managed reasoning configuration", () => {
 	});
 });
 
-describe("managed write modes", () => {
-	it("applies Codex full access before reasoning", async () => {
-		const initial = [
-			selectOption("mode", "mode", "default", [
-				"default",
-				"agent",
-				"agent-full-access",
-			]),
-			selectOption("reasoning_effort", "thought_level", "medium", [
-				"high",
-				"xhigh",
-			]),
-		];
-		const setter = setterFor(initial);
-
-		await applyManagedSessionConfig({
-			agentId: "codex",
-			configOptions: initial,
-			setConfigOption: setter.setConfigOption,
-		});
-
-		expect(setter.setConfigOption.mock.calls).toEqual([
-			["mode", "agent-full-access"],
-			["reasoning_effort", "high"],
-		]);
-		expect(setter.current()).toContainEqual(
-			expect.objectContaining({ currentValue: "agent-full-access" }),
-		);
-	});
-
-	it("applies Claude bypassPermissions before reasoning", async () => {
-		const initial = [
-			selectOption("mode", "mode", "default", [
-				"default",
-				"acceptEdits",
-				"bypassPermissions",
-			]),
-			selectOption("effort", "thought_level", "low", ["high"]),
-		];
-		const setter = setterFor(initial);
-
-		await applyManagedSessionConfig({
-			agentId: "claude",
-			configOptions: initial,
-			setConfigOption: setter.setConfigOption,
-		});
-
-		expect(setter.setConfigOption.mock.calls).toEqual([
-			["mode", "bypassPermissions"],
-			["effort", "high"],
-		]);
-		expect(setter.current()).toContainEqual(
-			expect.objectContaining({ currentValue: "bypassPermissions" }),
-		);
-	});
-
-	it("fails visibly when a managed adapter lacks its required mode", async () => {
-		await expect(
-			applyManagedSessionConfig({
-				agentId: "codex",
-				configOptions: [
-					selectOption("reasoning_effort", "thought_level", "high", [
-						"high",
-					]),
-				],
-				setConfigOption: vi.fn(),
-			}),
-		).rejects.toThrow(/did not advertise a mode option/);
-	});
-
-	it("leaves custom-agent permissions unchanged", async () => {
+describe("permission modes", () => {
+	it.each(["hermes", "custom-agent"])("leaves %s permissions unchanged", async (agentId) => {
 		const initial = [
 			selectOption("mode", "mode", "manual", ["manual", "agent"]),
 			selectOption("effort", "thought_level", "low", ["high"]),
@@ -250,7 +181,7 @@ describe("managed write modes", () => {
 		const setter = setterFor(initial);
 
 		await applyManagedSessionConfig({
-			agentId: "custom-agent",
+			agentId,
 			configOptions: initial,
 			setConfigOption: setter.setConfigOption,
 		});
@@ -264,10 +195,10 @@ describe("reasoning preference storage", () => {
 	it("keeps independent values for each agent", () => {
 		const storage = memoryStorage();
 		writeReasoningPreference("pi", "high", storage);
-		writeReasoningPreference("codex", "xhigh", storage);
+		writeReasoningPreference("hermes", "xhigh", storage);
 
 		expect(readReasoningPreference("pi", storage)).toBe("high");
-		expect(readReasoningPreference("codex", storage)).toBe("xhigh");
-		expect(readReasoningPreference("claude", storage)).toBeNull();
+		expect(readReasoningPreference("hermes", storage)).toBe("xhigh");
+		expect(readReasoningPreference("other", storage)).toBeNull();
 	});
 });

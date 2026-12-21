@@ -31,11 +31,38 @@ import {
 	resolveProjectDir,
 } from "./config-store";
 import { resolveManagedPiRuntime } from "./managed-runtime";
-import {
-	claudeAcpPath,
-	claudeCliPath,
-	isClaudeInstalled,
-} from "./claude-install";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+/**
+ * Resolve a bare command installed in ~/.local/bin to its absolute path.
+ *
+ * WHY: setup.sh installs the agents there (`pi-acp`, `hermes`), but the agent
+ * is spawned through a login shell, whose profile may rebuild PATH without
+ * ~/.local/bin (a service user, a container). Anything else is left to PATH.
+ */
+export function resolveLocalBin(
+	command: string,
+	binDir: string = join(homedir(), ".local", "bin"),
+): string {
+	if (!command || /[\\/]/.test(command)) return command;
+	const candidate = join(binDir, command);
+	return existsSync(candidate) ? candidate : command;
+}
+
+/**
+ * Hermes is installed on demand (Trustant's Configure page, trustant#331),
+ * which puts its launcher in ~/.local/bin. Until then the agent is listed as
+ * not available, and selecting it asks the host page to install it.
+ */
+export function isAgentAvailable(
+	agent: { id: string; command: string },
+	binDir: string = join(homedir(), ".local", "bin"),
+): boolean {
+	if (agent.id !== "hermes" || agent.command !== "hermes") return true;
+	return existsSync(join(binDir, "hermes"));
+}
 
 /**
  * Build the runtime the ACP layer needs from the loaded config.
@@ -80,28 +107,11 @@ export function buildAgentConfig(
 	const base: AgentConfig = {
 		id: agent.id,
 		displayName: agent.displayName,
-		command: agent.command,
+		command: resolveLocalBin(agent.command),
 		args: [...agent.args],
 		env,
 		workingDirectory,
 	};
-
-	if (agent.id === "claude") {
-		// WHY: Claude Code is proprietary and is not shipped with Trustant. It
-		// may only run from the on-demand install made after the user accepted
-		// Anthropic's terms, so whatever config.json says (an older `npx -y`
-		// entry would silently fetch an unpinned adapter) is overridden here.
-		if (!isClaudeInstalled()) {
-			throw new Error(
-				"Claude Code is not installed. Select Claude Code again to review Anthropic's terms and install it.",
-			);
-		}
-		base.command = claudeAcpPath();
-		base.args = [];
-		// Pin the adapter to the CLI installed next to it instead of the copy
-		// bundled with its SDK dependency.
-		base.env = { ...base.env, CLAUDE_CODE_EXECUTABLE: claudeCliPath() };
-	}
 
 	if (agent.apiKeyEnvVar) {
 		base.apiKey = {

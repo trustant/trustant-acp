@@ -27,6 +27,7 @@ import type { SessionHost } from "./session-host";
 import type { SessionStore } from "./session-store";
 import type { StandaloneConfig } from "./config-store";
 import { listConfigAgents } from "./config-store";
+import { isAgentAvailable } from "./acp-host";
 import {
 	readPiConfig,
 	writePiProvider,
@@ -34,23 +35,6 @@ import {
 	type PiConfig,
 	type PiHelloResult,
 } from "./pi-config";
-import {
-	codexLoginStatus,
-	codexStartDeviceAuth,
-	type CodexLoginStatus,
-	type CodexDeviceAuth,
-} from "./codex-login";
-import {
-	claudeLoginStatus,
-	claudeStartLogin,
-	claudeCompleteLogin,
-	type ClaudeLoginStatus,
-} from "./claude-login";
-import {
-	claudeInstallStatus,
-	installClaude,
-	type ClaudeInstallStatus,
-} from "./claude-install";
 import { statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { NotebookGitHubService } from "./notebook-github";
@@ -113,6 +97,7 @@ export const routes = {
 		agents: listConfigAgents(ctx.config).map((a) => ({
 			id: a.id,
 			displayName: a.displayName,
+			available: isAgentAvailable(a),
 		})),
 		defaultAgentId: ctx.config.defaultAgentId,
 		projectDir: ctx.host.projectDir(),
@@ -489,37 +474,6 @@ export const routes = {
 	): Promise<{ think: string }> => ({
 		think: ctx.host.setPiThinking(String(body.think ?? "")),
 	}),
-
-	// ---- codex login (device-code flow) -----------------------------------
-
-	"POST /api/codex/login-status": async (): Promise<CodexLoginStatus> =>
-		codexLoginStatus(),
-
-	"POST /api/codex/login-device": async (): Promise<CodexDeviceAuth> =>
-		codexStartDeviceAuth(),
-
-	// ---- claude install (on demand, after accepting Anthropic's terms) ----
-
-	"POST /api/claude/install-status": async (): Promise<ClaudeInstallStatus> =>
-		claudeInstallStatus(),
-
-	"POST /api/claude/install": async (
-		_ctx: RouteContext,
-		body: { accept?: boolean },
-	): Promise<ClaudeInstallStatus> => installClaude(body?.accept),
-
-	// ---- claude login (paste-code OAuth flow) -----------------------------
-
-	"POST /api/claude/login-status": async (): Promise<ClaudeLoginStatus> =>
-		claudeLoginStatus(),
-
-	"POST /api/claude/login-start": async (): Promise<{ url: string }> =>
-		claudeStartLogin(),
-
-	"POST /api/claude/login-complete": async (
-		_ctx: RouteContext,
-		body: { code: string },
-	): Promise<ClaudeLoginStatus> => claudeCompleteLogin(body.code ?? ""),
 } as const;
 
 export type RouteKey = keyof typeof routes;

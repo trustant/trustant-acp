@@ -19,10 +19,10 @@ import { readFile } from "fs/promises";
 import { join } from "path";
 import { describe, expect, it } from "vitest";
 
-describe("pi.version never ships Claude Code", () => {
-	it("keeps proprietary Claude packages out of the image install list", async () => {
+describe("pi.version ships only Pi", () => {
+	it("keeps the removed Claude Code and Codex packages out of the install list", async () => {
 		// Everything in pi.version is installed by setup.sh and so baked into
-		// the published image; Claude Code is installed on demand instead.
+		// the published image (trustant/trustant#331).
 		const versions = await readFile(
 			join(process.cwd(), "pi.version"),
 			"utf8",
@@ -31,8 +31,9 @@ describe("pi.version never ships Claude Code", () => {
 			.split("\n")
 			.map((l) => l.replace(/#.*/, "").trim())
 			.filter(Boolean);
-		expect(specs.some((s) => s.startsWith("@anthropic-ai/"))).toBe(false);
-		expect(specs.some((s) => s.includes("claude-agent-acp"))).toBe(false);
+		expect(
+			specs.filter((s) => /anthropic|claude|codex|openai/i.test(s)),
+		).toEqual([]);
 	});
 });
 

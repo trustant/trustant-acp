@@ -41,6 +41,7 @@ import type {
 } from "../src/types/session";
 import { AcpTransport, type AgentInfo } from "./transport";
 import { HeaderSelect } from "./HeaderSelect";
+import { onAgentInstalled, requestAgentInstall } from "./install-bridge";
 import { modelChoicesForAgent } from "./model-options";
 import { copyText } from "./clipboard";
 import {
@@ -154,37 +155,6 @@ interface EndpointConfigModal {
 	apiKey: string;
 	pendingConnect: boolean;
 	saving: boolean;
-}
-
-/** codex device-auth prompt. `pendingConnect` = opened during agent select. */
-interface CodexAuthModal {
-	url: string;
-	code: string;
-	pendingConnect: boolean;
-	checking: boolean;
-}
-
-/**
- * claude OAuth prompt: show the authorize URL, user pastes the returned code.
- * `pendingConnect` = opened during agent select.
- */
-interface ClaudeAuthModal {
-	url: string;
-	code: string;
-	pendingConnect: boolean;
-	submitting: boolean;
-}
-
-/**
- * Claude Code license gate: Claude Code is not shipped with Trustant, so the
- * first selection shows Anthropic's Commercial Terms and installs it only
- * after the user ticks the acceptance box.
- */
-interface ClaudeLicenseModal {
-	termsUrl: string;
-	specs: string[];
-	accepted: boolean;
-	installing: boolean;
 }
 
 // ---- component ------------------------------------------------------------
@@ -326,10 +296,6 @@ export function ChatApp(): React.ReactElement {
 	const [endpointCfg, setEndpointCfg] = useState<EndpointConfigModal | null>(
 		null,
 	);
-	const [codexAuth, setCodexAuth] = useState<CodexAuthModal | null>(null);
-	const [claudeAuth, setClaudeAuth] = useState<ClaudeAuthModal | null>(null);
-	const [claudeLicense, setClaudeLicense] =
-		useState<ClaudeLicenseModal | null>(null);
 
 	const sessionRef = useRef<string | null>(null);
 	const configReconcileRef = useRef(false);
@@ -838,16 +804,12 @@ export function ChatApp(): React.ReactElement {
 	 * Select an agent from the pull-down. The pull-down stays active, so this
 	 * also handles switching: prior session/turns are cleared first.
 	 *
-	 * Before connecting, agents with prerequisites are gated:
-	 *  - **claude** needs a login (or ANTHROPIC_API_KEY). If not authenticated,
-	 *    the paste-code OAuth popup opens.
-	 *  - **pi** must expose its configured model catalog: a hello probe runs
-	 *    first; if it fails,
-	 *    the endpoint config popup (base URL + API key + model) opens and, on
-	 *    save, writes the agent's native config and retries.
-	 *  - **codex** needs a ChatGPT login. If `codex login status` reports not
-	 *    logged in, the device-auth popup opens and connection waits until the
-	 *    user confirms completion.
+	 * Before connecting, **pi** is gated: it must expose its configured model
+	 * catalog, so a hello probe runs first; if it fails, the endpoint config
+	 * popup (base URL + API key + model) opens and, on save, writes the agent's
+	 * native config and retries. Hermes and custom agents connect directly:
+	 * Hermes takes its model from ~/.hermes/config.yaml, so there is no key or
+	 * login to ask for.
 	 * Selecting the empty placeholder tears the chat back down.
 	 */
 	const selectAgent = useCallback(
@@ -866,44 +828,26 @@ export function ChatApp(): React.ReactElement {
 			setStopping(false);
 			setActivity(null);
 			setEndpointCfg(null);
-			setCodexAuth(null);
-			setClaudeAuth(null);
-			setClaudeLicense(null);
 			setPiManaged(null);
 			setInput("");
 			resetPromptHistory();
 
 			if (!id) return; // placeholder — leave chat disabled
 
+			// Listed but not installed (Hermes): the Trustant page installs it,
+			// shows the progress and reports back (install-bridge.ts).
+			const listed = await transport.getAgents().catch(() => null);
+			if (listed?.agents.some((a) => a.id === id && a.available === false)) {
+				setAgentId("");
+				if (!requestAgentInstall(id)) {
+					setError("This agent is not installed.");
+				}
+				return;
+			}
+
 			setBusy(true);
 			try {
-				if (id === "claude") {
-					// Install gate first: Claude Code is installed on demand,
-					// only after the user accepts Anthropic's terms.
-					const install = await transport.claudeInstallStatus();
-					if (!install.installed) {
-						setBusy(false);
-						setClaudeLicense({
-							termsUrl: install.termsUrl,
-							specs: install.specs,
-							accepted: false,
-							installing: false,
-						});
-						return;
-					}
-					const status = await transport.claudeLoginStatus();
-					if (!status.loggedIn) {
-						setBusy(false);
-						const { url } = await transport.claudeLoginStart();
-						setClaudeAuth({
-							url,
-							code: "",
-							pendingConnect: true,
-							submitting: false,
-						});
-						return;
-					}
-				} else if (id === "pi") {
+				if (id === "pi") {
 					// Probe endpoint reachability/auth through /models; avoid a real
 					// completion here because cold coding models can stall the UI.
 					const agent = id as "pi";
@@ -936,19 +880,6 @@ export function ChatApp(): React.ReactElement {
 						});
 						return;
 					}
-				} else if (id === "codex") {
-					const status = await transport.codexLoginStatus();
-					if (!status.loggedIn) {
-						setBusy(false);
-						const auth = await transport.codexLoginDevice();
-						setCodexAuth({
-							url: auth.url,
-							code: auth.code,
-							pendingConnect: true,
-							checking: false,
-						});
-						return;
-					}
 				}
 			} catch (e) {
 				setBusy(false);
@@ -963,6 +894,12 @@ export function ChatApp(): React.ReactElement {
 
 	// Auto-connect to the server's default agent (pi by default) once the agent
 	// catalog is loaded, so a new session starts on pi without a manual pick.
+	// The host finished installing an agent this chat asked for: connect to it.
+	useEffect(
+		() => onAgentInstalled((agent) => void selectAgent(agent)),
+		[selectAgent],
+	);
+
 	// Runs once; the user can still switch agents afterward.
 	useEffect(() => {
 		if (autoSelectedRef.current) return;
@@ -1987,83 +1924,10 @@ export function ChatApp(): React.ReactElement {
 		}
 	}, [endpointCfg, doConnect, endpointConfigSet, endpointHello]);
 
-	/** Re-check codex login after the user completes device-auth in the browser. */
-	const confirmCodexLogin = useCallback(async () => {
-		if (!codexAuth) return;
-		setCodexAuth({ ...codexAuth, checking: true });
-		try {
-			const status = await transport.codexLoginStatus();
-			if (!status.loggedIn) {
-				setError(
-					"Codex still not logged in — finish the browser sign-in, then retry.",
-				);
-				setCodexAuth((c) => (c ? { ...c, checking: false } : c));
-				return;
-			}
-			const pending = codexAuth.pendingConnect;
-			setCodexAuth(null);
-			if (pending) await doConnect("codex");
-		} catch (e) {
-			setError(String((e as Error).message ?? e));
-			setCodexAuth((c) => (c ? { ...c, checking: false } : c));
-		}
-	}, [codexAuth, doConnect]);
-
-	/**
-	 * Accept Anthropic's terms and install Claude Code, then continue exactly
-	 * as a fresh selection would (login check, then connect).
-	 */
-	const installClaude = useCallback(async () => {
-		if (!claudeLicense?.accepted) return;
-		setClaudeLicense({ ...claudeLicense, installing: true });
-		setError(null);
-		try {
-			await transport.claudeInstall();
-		} catch (e) {
-			setError(String((e as Error).message ?? e));
-			setClaudeLicense((c) => (c ? { ...c, installing: false } : c));
-			return;
-		}
-		setClaudeLicense(null);
-		await selectAgent("claude");
-	}, [claudeLicense, selectAgent]);
-
-	/** Declining the terms leaves no agent selected. */
-	const cancelClaudeLicense = useCallback(() => {
-		if (claudeLicense?.installing) return;
-		void selectAgent("");
-	}, [claudeLicense, selectAgent]);
-
-	/** Submit the pasted claude code; connect if the popup was gating one. */
-	const submitClaudeCode = useCallback(async () => {
-		if (!claudeAuth || !claudeAuth.code.trim()) return;
-		setClaudeAuth({ ...claudeAuth, submitting: true });
-		try {
-			const status = await transport.claudeLoginComplete(claudeAuth.code);
-			if (!status.loggedIn) {
-				setError(
-					status.detail === "Invalid code"
-						? "Invalid code — copy the full code and try again."
-						: "Claude login not completed — try again.",
-				);
-				setClaudeAuth((c) =>
-					c ? { ...c, submitting: false, code: "" } : c,
-				);
-				return;
-			}
-			const pending = claudeAuth.pendingConnect;
-			setClaudeAuth(null);
-			if (pending) await doConnect("claude");
-		} catch (e) {
-			setError(String((e as Error).message ?? e));
-			setClaudeAuth((c) => (c ? { ...c, submitting: false } : c));
-		}
-	}, [claudeAuth, doConnect]);
-
 	/**
 	 * Gear action: reconfigure/re-authenticate the current agent WITHOUT
 	 * reconnecting (pendingConnect=false). pi reopens the endpoint form
-	 * (base URL + API key); codex/claude restart their login flow.
+	 * (base URL + API key); no other agent has a gear.
 	 */
 	const openConfig = useCallback(async () => {
 		setError(null);
@@ -2087,22 +1951,6 @@ export function ChatApp(): React.ReactElement {
 					pendingConnect: false,
 					saving: false,
 				});
-			} else if (agentId === "codex") {
-				const auth = await transport.codexLoginDevice();
-				setCodexAuth({
-					url: auth.url,
-					code: auth.code,
-					pendingConnect: false,
-					checking: false,
-				});
-			} else if (agentId === "claude") {
-				const { url } = await transport.claudeLoginStart();
-				setClaudeAuth({
-					url,
-					code: "",
-					pendingConnect: false,
-					submitting: false,
-				});
 			}
 		} catch (e) {
 			setError(String((e as Error).message ?? e));
@@ -2125,7 +1973,7 @@ export function ChatApp(): React.ReactElement {
 		return opt && opt.type === "select" ? opt : null;
 	}, [configOptions]);
 
-	// WHY: only managed Pi needs provider-prefix filtering. Codex, Claude, and
+	// WHY: only managed Pi needs provider-prefix filtering. Hermes and
 	// custom agents must keep the complete model catalog advertised over ACP.
 	const modelChoices = useMemo(
 		() => modelChoicesForAgent(modelOption, agentId, piManaged),
@@ -2187,8 +2035,8 @@ export function ChatApp(): React.ReactElement {
 						`The ACP adapter did not apply reasoning effort ${value}.`,
 					);
 				}
-				// WHY: preferences are intentionally per agent. A Codex choice
-				// must never become the implicit Pi or Claude default.
+				// WHY: preferences are intentionally per agent. One agent's choice
+				// must never become the implicit default of another.
 				writeReasoningPreference(
 					agentId,
 					value,
@@ -2288,23 +2136,16 @@ export function ChatApp(): React.ReactElement {
 						}))}
 					/>
 				)}
-				{/* Gear: reconfigure endpoint (pi) or renew login
-				    (codex/claude) for the selected agent. */}
+				{/* Gear: reconfigure the standalone Pi endpoint. */}
 				{/* WHY: Trustant Configure is the only credential/model owner
 				    for managed Pi. Hiding its redundant gear avoids a control
-				    that can only produce an error, while standalone Pi and the
-				    Codex/Claude login-renewal actions remain available. */}
-				{((agentId === "pi" && piManaged === false) ||
-					agentId === "codex" ||
-					agentId === "claude") && (
+				    that can only produce an error. Hermes has none: it is
+				    configured in ~/.hermes/config.yaml. */}
+				{agentId === "pi" && piManaged === false && (
 					<HeaderActionButton
 						icon="settings"
 						className="gear"
-						label={
-							agentId === "codex" || agentId === "claude"
-								? `Renew ${agentName} login`
-								: "Reconfigure Pi endpoint"
-						}
+						label="Reconfigure Pi endpoint"
 						disabled={busy || running}
 						onClick={() => void openConfig()}
 					/>
@@ -2481,182 +2322,6 @@ export function ChatApp(): React.ReactElement {
 									: endpointCfg.pendingConnect
 										? "Save & Connect"
 										: "Save"}
-							</button>
-						</div>
-					</div>
-				</div>
-			)}
-
-			{codexAuth && (
-				<div
-					className="modal-backdrop"
-					onClick={() => setCodexAuth(null)}
-				>
-					<div className="modal" onClick={(e) => e.stopPropagation()}>
-						<div className="modal-title">Sign in to Codex</div>
-						<p className="modal-desc">
-							Open this URL and enter the one-time code to
-							authenticate with ChatGPT:
-						</p>
-						<div className="modal-field">
-							<span>URL</span>
-							<a
-								href={codexAuth.url}
-								target="_blank"
-								rel="noreferrer"
-							>
-								{codexAuth.url}
-							</a>
-						</div>
-						<div className="modal-field">
-							<span>Code</span>
-							<code className="auth-code">{codexAuth.code}</code>
-						</div>
-						<div className="modal-actions">
-							<button
-								className="secondary"
-								onClick={() => setCodexAuth(null)}
-							>
-								Cancel
-							</button>
-							<button
-								onClick={() => void confirmCodexLogin()}
-								disabled={codexAuth.checking}
-							>
-								{codexAuth.checking
-									? "Checking…"
-									: "Ho completato"}
-							</button>
-						</div>
-					</div>
-				</div>
-			)}
-
-			{claudeLicense && (
-				<div className="modal-backdrop" onClick={cancelClaudeLicense}>
-					<div className="modal" onClick={(e) => e.stopPropagation()}>
-						<div className="modal-title">Install Claude Code</div>
-						<p className="modal-desc">
-							Claude Code is Anthropic software and is not
-							included in Trustant. To use it, review and accept
-							Anthropic&apos;s Commercial Terms; Trustant then
-							installs it from npm on this machine.
-						</p>
-						{/* Not an iframe: anthropic.com forbids framing
-						    (X-Frame-Options: SAMEORIGIN), so it would render
-						    blank. The terms open in a new tab instead. */}
-						<div className="modal-field">
-							<span>Terms</span>
-							<a
-								href={claudeLicense.termsUrl}
-								target="_blank"
-								rel="noreferrer"
-							>
-								Anthropic Commercial Terms of Service
-							</a>
-						</div>
-						<div className="modal-field">
-							<span>Packages</span>
-							<code>{claudeLicense.specs.join(", ")}</code>
-						</div>
-						<label className="modal-field">
-							<input
-								type="checkbox"
-								checked={claudeLicense.accepted}
-								disabled={claudeLicense.installing}
-								onChange={(e) =>
-									setClaudeLicense({
-										...claudeLicense,
-										accepted: e.target.checked,
-									})
-								}
-							/>
-							<span>
-								I have read and accept Anthropic&apos;s
-								Commercial Terms
-							</span>
-						</label>
-						<div className="modal-actions">
-							<button
-								className="secondary"
-								onClick={cancelClaudeLicense}
-								disabled={claudeLicense.installing}
-							>
-								Cancel
-							</button>
-							<button
-								onClick={() => void installClaude()}
-								disabled={
-									!claudeLicense.accepted ||
-									claudeLicense.installing
-								}
-							>
-								{claudeLicense.installing
-									? "Installing…"
-									: "Accept and install"}
-							</button>
-						</div>
-					</div>
-				</div>
-			)}
-
-			{claudeAuth && (
-				<div
-					className="modal-backdrop"
-					onClick={() => setClaudeAuth(null)}
-				>
-					<div className="modal" onClick={(e) => e.stopPropagation()}>
-						<div className="modal-title">Sign in to Claude</div>
-						<p className="modal-desc">
-							Open this URL, sign in, then paste the code shown by
-							the browser:
-						</p>
-						<div className="modal-field">
-							<span>URL</span>
-							<a
-								href={claudeAuth.url}
-								target="_blank"
-								rel="noreferrer"
-							>
-								{claudeAuth.url}
-							</a>
-						</div>
-						<label className="modal-field">
-							<span>Code</span>
-							<input
-								type="text"
-								placeholder="Paste code here"
-								value={claudeAuth.code}
-								autoFocus
-								onChange={(e) =>
-									setClaudeAuth({
-										...claudeAuth,
-										code: e.target.value,
-									})
-								}
-								onKeyDown={(e) => {
-									if (e.key === "Enter")
-										void submitClaudeCode();
-								}}
-							/>
-						</label>
-						<div className="modal-actions">
-							<button
-								className="secondary"
-								onClick={() => setClaudeAuth(null)}
-							>
-								Cancel
-							</button>
-							<button
-								onClick={() => void submitClaudeCode()}
-								disabled={
-									claudeAuth.submitting ||
-									!claudeAuth.code.trim()
-								}
-							>
-								{claudeAuth.submitting
-									? "Signing in…"
-									: "Complete"}
 							</button>
 						</div>
 					</div>
