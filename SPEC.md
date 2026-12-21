@@ -201,7 +201,10 @@ Single JSON file, loaded at server start, hot-reloadable via the settings API. S
   where the accent is a text colour). Dark: `#141d2b`, header `#1a2332`, white
   text, `#38bdf8` accent with dark text. In the theme the header pickers (agent,
   provider, model), header buttons and copy buttons turn azure on hover and
-  focus (`--accent-soft` tint), and focus rings are azure. `--ok` and `--danger` replace the hard-coded green and red.
+  focus (`--accent-soft` tint), and focus rings are azure. The pickers are
+  `web/HeaderSelect.tsx` (button plus listbox), not native selects, so their open
+  menus use the same tokens in both modes and recolour on a toggle
+  (trustant/trustant#334). `--ok` and `--danger` replace the hard-coded green and red.
 
 ## 9. Build & packaging
 
@@ -568,7 +571,10 @@ The chat UI connects to a default agent and lets the user switch:
   reliable total-work denominator.
 - The header row **never wraps** (#211). As the panel narrows, the agent,
   model and thinking/reasoning dropdowns shrink (with ellipsis) down to
-  `--topbar-select-min`; status and icon buttons keep their size. When framed,
+  `--topbar-select-min`; status and icon buttons keep their size. They are
+  `HeaderSelect` components: arrows, Home/End, type-ahead, Enter/Space, Escape and
+  Tab work as in a native select, and the menu closes on an outside click, on
+  window blur or resize, and when a turn disables it. When framed,
   `web/min-width-bridge.ts` posts `{type: "trustant-chat-min-width", px}` to the
   parent: the header width with every dropdown at its minimum. It recomputes on
   resize and when header children change (agent switch). The host clamps its

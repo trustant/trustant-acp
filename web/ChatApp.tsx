@@ -40,6 +40,7 @@ import type {
 	SessionInfo,
 } from "../src/types/session";
 import { AcpTransport, type AgentInfo } from "./transport";
+import { HeaderSelect } from "./HeaderSelect";
 import { modelChoicesForAgent } from "./model-options";
 import { copyText } from "./clipboard";
 import {
@@ -2223,19 +2224,20 @@ export function ChatApp(): React.ReactElement {
 				{/* Keep agent/model/config changes frozen during a live turn:
 				    switching the transport underneath an in-flight Pi request
 				    would make Stop target the wrong ACP session. */}
-				<select
+				<HeaderSelect
 					className="agent-select"
+					label="Agent"
 					value={agentId}
 					disabled={busy || running}
-					onChange={(e) => void selectAgent(e.target.value)}
-				>
-					<option value="">Select agent</option>
-					{agents.map((a) => (
-						<option key={a.id} value={a.id}>
-							{a.displayName}
-						</option>
-					))}
-				</select>
+					onChange={(value) => void selectAgent(value)}
+					options={[
+						{ value: "", label: "Select agent" },
+						...agents.map((a) => ({
+							value: a.id,
+							label: a.displayName,
+						})),
+					]}
+				/>
 				{connectionState === "connecting" ? (
 					<span className="status">Connecting…</span>
 				) : connectionState === "connected" ? (
@@ -2243,55 +2245,48 @@ export function ChatApp(): React.ReactElement {
 				) : null}
 				{/* Model selector (config options exposed after connect). */}
 				{ready && modelOption && modelChoices.length > 0 && (
-					<select
+					<HeaderSelect
 						className="model-select"
-						title="Model"
+						label="Model"
 						value={modelOption.currentValue}
 						disabled={busy || running}
-						onChange={(e) => void setModel(e.target.value)}
-					>
-						{modelChoices.map((o) => (
-							<option key={o.value} value={o.value}>
-								{o.name}
-							</option>
-						))}
-					</select>
+						onChange={(value) => void setModel(value)}
+						options={modelChoices.map((o) => ({
+							value: o.value,
+							label: o.name,
+						}))}
+					/>
 				)}
 				{showPiThinking && (
-					<select
+					<HeaderSelect
 						className="reasoning-select"
+						label="Thinking"
 						title="Thinking (reasoning_effort sent to the model)"
-						aria-label="Thinking"
 						value={piThinking}
 						disabled={busy || running}
-						onChange={(e) => void setPiThinking(e.target.value)}
-					>
-						{PI_THINKING_VALUES.map((value) => (
-							<option key={value} value={value}>
-								Thinking: {value}
-							</option>
-						))}
-					</select>
+						onChange={(value) => void setPiThinking(value)}
+						options={PI_THINKING_VALUES.map((value) => ({
+							value,
+							label: `Thinking: ${value}`,
+						}))}
+					/>
 				)}
 				{ready && reasoningConfig && !showPiThinking && (
-					<select
+					<HeaderSelect
 						className="reasoning-select"
-						title="Reasoning effort"
-						aria-label="Reasoning effort"
+						label="Reasoning effort"
 						value={reasoningConfig.option.currentValue}
 						disabled={busy || running}
-						onChange={(e) =>
+						onChange={(value) =>
 							void setReasoningEffort(
-								e.target.value as ManagedReasoningEffort,
+								value as ManagedReasoningEffort,
 							)
 						}
-					>
-						{reasoningConfig.choices.map((choice) => (
-							<option key={choice.value} value={choice.value}>
-								{choice.name}
-							</option>
-						))}
-					</select>
+						options={reasoningConfig.choices.map((choice) => ({
+							value: choice.value,
+							label: choice.name,
+						}))}
+					/>
 				)}
 				{/* Gear: reconfigure endpoint (pi) or renew login
 				    (codex/claude) for the selected agent. */}

@@ -24,9 +24,11 @@
  * width — only the host owns the divider — so the floor is posted upward.
  */
 
+import { HEADER_SELECT_CLASS } from "./HeaderSelect";
+
 export const MIN_WIDTH_MESSAGE = "trustant-chat-min-width";
 
-/** Width at which every select sits at its min-width and nothing else shrinks. */
+/** Width at which every dropdown sits at its min-width and nothing else shrinks. */
 export function headerFloor(topbar: HTMLElement, win: Window = window): number {
 	const style = win.getComputedStyle(topbar);
 	const gap = parseFloat(style.columnGap) || 0;
@@ -42,7 +44,7 @@ export function headerFloor(topbar: HTMLElement, win: Window = window): number {
 		if (cs.display === "none" || cs.position === "absolute") continue;
 		shown++;
 		total +=
-			child.tagName === "SELECT"
+			child.classList.contains(HEADER_SELECT_CLASS)
 				? parseFloat(cs.minWidth) || child.offsetWidth
 				: child.offsetWidth;
 		total += (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0);
@@ -63,7 +65,7 @@ export function installMinWidthBridge(win: Window = window): () => void {
 	const resize = new ResizeObserver(() => post());
 	// The header is rendered by React after mount: watch the root only until
 	// it appears, then just its children, which change with the agent
-	// (gear/resume buttons, selects appearing after connect). Watching the
+	// (gear/resume buttons, dropdowns appearing after connect). Watching the
 	// whole subtree would fire on every streamed chat chunk.
 	const mount = new MutationObserver(() => {
 		if (!topbar) attach();

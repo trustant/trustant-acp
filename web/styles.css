@@ -20,6 +20,7 @@
    unless the Trustant host sets html[data-theme] (theme-bridge.ts), which wins. */
 
 :root {
+	color-scheme: light dark;
 	--bg: #ffffff;
 	--bg-alt: #f4f4f5;
 	--bg-user: #e8f0fe;
@@ -31,6 +32,7 @@
 	/* Accent used as a text colour; a host palette with a light fill accent
 	   (Trustant) sets it apart from --accent. */
 	--accent-ink: var(--accent);
+	--accent-soft: #dbeafe;
 	--danger: #dc2626;
 	--ok: #16a34a;
 	--error-bg: #fee2e2;
@@ -53,6 +55,8 @@
 		--muted: #9ca3af;
 		--border: #3f3f46;
 		--accent: #3b82f6;
+		--accent-ink: #93c5fd;
+		--accent-soft: rgb(59 130 246 / 0.2);
 		--error-bg: #451a1a;
 		--error-text: #fca5a5;
 		--warning-text: #facc15;
@@ -117,8 +121,9 @@ html[data-theme="dark"] {
 /* In the Trustant theme azure is also the hover/focus colour of the header
    controls (agent, provider and model pickers, header and copy buttons) and
    of every keyboard focus ring; standalone, these keep their neutral look. */
-html[data-theme] .topbar select:hover:not(:disabled),
-html[data-theme] .topbar select:focus-visible,
+html[data-theme] .topbar .header-select-button:hover:not(:disabled),
+html[data-theme] .topbar .header-select-button:focus-visible,
+html[data-theme] .topbar .header-select-button[aria-expanded="true"],
 html[data-theme] .topbar button.header-action:hover:not(:disabled),
 html[data-theme] .topbar button.icon-action:hover:not(:disabled),
 html[data-theme] .copy-action:hover,
@@ -167,7 +172,6 @@ body {
 .topbar .brand {
 	font-weight: 600;
 }
-.topbar select,
 .topbar button {
 	font: inherit;
 	padding: 0.3rem 0.6rem;
@@ -740,35 +744,77 @@ body {
 	cursor: default;
 }
 
-/* ACP model and reasoning controls share compact topbar affordances. */
-.topbar .model-select,
-.topbar .reasoning-select {
-	font: inherit;
+/* Header dropdowns (HeaderSelect.tsx): agent, model, thinking/reasoning. Not
+   native selects, so the open menu wears the theme too (trustant/trustant#334). */
+.header-select {
+	flex: 0 1 auto;
+	min-width: var(--topbar-select-min);
+	max-width: 12rem;
+}
+.header-select.agent-select {
+	max-width: 10rem;
+}
+.header-select.reasoning-select {
+	max-width: 9rem;
+}
+.topbar .header-select-button {
+	display: flex;
+	align-items: center;
+	gap: 0.3rem;
+	width: 100%;
 	padding: 0.3rem 0.5rem;
+	border-color: var(--border);
+	background: var(--bg);
+	color: var(--text);
+}
+.header-select-value {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-align: left;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.header-select-button svg {
+	flex: 0 0 auto;
+	width: 0.9rem;
+	height: 0.9rem;
+}
+/* Above the notebook panel (40), below the modals (50). Fixed, so a narrow
+   header cannot clip it; HeaderSelect.tsx sets left, top and max-height. */
+.header-select-menu {
+	position: fixed;
+	z-index: 45;
+	top: 0;
+	left: 0;
+	width: max-content;
+	max-width: calc(100vw - 16px);
+	margin: 0;
+	padding: 0.25rem;
+	overflow-y: auto;
+	list-style: none;
 	border: 1px solid var(--border);
 	border-radius: 6px;
 	background: var(--bg);
 	color: var(--text);
+	box-shadow: 0 12px 28px rgb(0 0 0 / 0.22);
+}
+.header-select-menu li {
+	display: flex;
+	gap: 0.4rem;
+	padding: 0.3rem 0.6rem 0.3rem 0.3rem;
+	border-radius: 4px;
+	overflow-wrap: anywhere;
 	cursor: pointer;
-	max-width: 12rem;
+	user-select: none;
 }
-.topbar .reasoning-select {
-	max-width: 9rem;
+.header-select-menu li.is-active {
+	background: var(--accent-soft);
+	color: var(--accent-ink);
 }
-.topbar .agent-select {
-	max-width: 10rem;
-}
-.topbar .agent-select,
-.topbar .model-select,
-.topbar .reasoning-select {
-	flex: 0 1 auto;
-	min-width: var(--topbar-select-min);
-	text-overflow: ellipsis;
-}
-.topbar .model-select:disabled,
-.topbar .reasoning-select:disabled {
-	opacity: 0.5;
-	cursor: default;
+.header-select-check {
+	flex: 0 0 1rem;
+	text-align: center;
 }
 
 /* GitHub-backed notebook panel */

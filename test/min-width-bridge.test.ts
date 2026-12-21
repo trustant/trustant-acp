@@ -19,15 +19,23 @@ import { describe, expect, it } from "vitest";
 import { headerFloor } from "../web/min-width-bridge";
 
 /**
- * The host divider stops at this number, so it must count selects at their
+ * The host divider stops at this number, so it must count dropdowns at their
  * min-width (not their current width) and every fixed item at full size —
  * otherwise the panel either stops too early or lets the icons overflow.
  */
 
-type Fake = { tagName: string; offsetWidth: number; style: Record<string, string> };
+type Fake = {
+	classList: { contains: (name: string) => boolean };
+	offsetWidth: number;
+	style: Record<string, string>;
+};
 
-function el(tagName: string, offsetWidth: number, style: Record<string, string> = {}): Fake {
-	return { tagName, offsetWidth, style };
+function el(className: string, offsetWidth: number, style: Record<string, string> = {}): Fake {
+	return {
+		classList: { contains: (name) => name === className },
+		offsetWidth,
+		style,
+	};
 }
 
 function fakeWin(): Window {
@@ -58,23 +66,23 @@ function topbar(children: Fake[]): HTMLElement {
 }
 
 describe("headerFloor", () => {
-	it("counts selects at min-width and fixed items at full width", () => {
+	it("counts dropdowns at min-width and fixed items at full width", () => {
 		const bar = topbar([
-			el("SELECT", 150, { minWidth: "80px" }),
-			el("SPAN", 60),
-			el("SELECT", 190, { minWidth: "80px" }),
-			el("BUTTON", 35),
-			el("BUTTON", 35),
+			el("header-select", 150, { minWidth: "80px" }),
+			el("status", 60),
+			el("header-select", 190, { minWidth: "80px" }),
+			el("icon-action", 35),
+			el("icon-action", 35),
 		]);
-		// padding 30 + selects 160 + fixed 130 + 4 gaps 40
+		// padding 30 + dropdowns 160 + fixed 130 + 4 gaps 40
 		expect(headerFloor(bar, fakeWin())).toBe(360);
 	});
 
 	it("ignores hidden items and their gaps", () => {
 		const bar = topbar([
-			el("SELECT", 150, { minWidth: "80px" }),
-			el("BUTTON", 35, { display: "none" }),
-			el("BUTTON", 35),
+			el("header-select", 150, { minWidth: "80px" }),
+			el("icon-action", 35, { display: "none" }),
+			el("icon-action", 35),
 		]);
 		expect(headerFloor(bar, fakeWin())).toBe(30 + 80 + 35 + 10);
 	});
