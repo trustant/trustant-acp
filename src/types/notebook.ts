@@ -141,6 +141,19 @@ export interface NotebookSessionState {
 	template: TemplateFrontMatter;
 }
 
+/**
+ * The sidecar on disk and on the wire: one record per line, so a save is a
+ * write of the first chunk followed by appends (trustant/trustant#340). A long
+ * assistant output spans several `output` records sharing its id.
+ */
+export type NotebookRecord =
+	| ({ type: "head"; version: 2 } & Omit<
+			NotebookSessionState,
+			"version" | "nodes"
+	  >)
+	| { type: "node"; id: string; kind: NotebookNode["kind"]; prompt: string }
+	| { type: "output"; node: string; output: NotebookOutput };
+
 export interface NotebookMutationResponse {
 	index: NotebookIndexResponse;
 	notebook?: NotebookDocumentResponse;

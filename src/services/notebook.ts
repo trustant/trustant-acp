@@ -19,13 +19,13 @@ import type {
 	NotebookIndexEntry,
 	NotebookNode,
 	NotebookOutput,
+	NotebookRecord,
 	NotebookSessionState,
 	ParsedTemplate,
 	TemplateFrontMatter,
 } from "../types/notebook";
 
-const INDEX_ENTRY =
-	/^\s*-\s+\[([^\]]+)\]\(([^)]+)\)(?:\s+(.*?))?\s*$/;
+const INDEX_ENTRY = /^\s*-\s+\[([^\]]+)\]\(([^)]+)\)(?:\s+(.*?))?\s*$/;
 
 /** A line that is exactly `---`, which is both delimiter and prompt separator. */
 const DELIMITER = /^\s*---\s*$/;
@@ -410,7 +410,11 @@ export function moveNotebookNode(
 ): NotebookNode[] {
 	const from = nodes.findIndex((node) => node.id === nodeId);
 	if (from < 0 || nodes[from].kind !== "notebook") return nodes;
-	for (let to = from + direction; to >= 0 && to < nodes.length; to += direction) {
+	for (
+		let to = from + direction;
+		to >= 0 && to < nodes.length;
+		to += direction
+	) {
 		if (nodes[to].kind !== "notebook") continue;
 		const next = [...nodes];
 		next[from] = nodes[to];
@@ -478,15 +482,29 @@ function toolDisplayText(
 	return value.slice(0, max);
 }
 
-function normalizeOutput(value: unknown): NotebookOutput {
+/**
+ * Bounds of an assistant output (trustant/trustant#340). A step accumulates
+ * all its text in one output, so the old single 200,000 bound rejected the
+ * save of a long step, and every later save with it. Text now travels and is
+ * stored in parts; the assembled bound only stops a runaway sidecar.
+ */
+export const NOTEBOOK_OUTPUT_PART_CHARS = 100_000;
+export const NOTEBOOK_OUTPUT_MAX_CHARS = 20_000_000;
+/** Approximate size of one save request. */
+export const NOTEBOOK_SAVE_CHUNK_CHARS = 400_000;
+
+function normalizeOutput(
+	value: unknown,
+	maxText = NOTEBOOK_OUTPUT_MAX_CHARS,
+): NotebookOutput {
 	const output = record(value);
 	const kind = output.kind;
 	if (kind === "assistant") {
 		return {
 			kind,
 			id: text(output.id, "output id", 200),
-			text: text(output.text, "output text"),
-			thoughts: text(output.thoughts, "output thoughts"),
+			text: text(output.text, "output text", maxText),
+			thoughts: text(output.thoughts, "output thoughts", maxText),
 		};
 	}
 	if (kind === "tool") {
@@ -569,7 +587,8 @@ export function normalizeNotebookSessionState(
 	const nodes: NotebookNode[] = state.nodes.map((value) => {
 		const node = record(value);
 		const id = text(node.id, "node id", 200);
-		if (ids.has(id)) throw new Error("Bad request: duplicate notebook node id");
+		if (ids.has(id))
+			throw new Error("Bad request: duplicate notebook node id");
 		ids.add(id);
 		if (node.kind !== "notebook" && node.kind !== "input") {
 			throw new Error("Bad request: invalid notebook node kind");
@@ -581,7 +600,7 @@ export function normalizeNotebookSessionState(
 			id,
 			kind: node.kind,
 			prompt: text(node.prompt, "prompt"),
-			outputs: node.outputs.map(normalizeOutput),
+			outputs: node.outputs.map((output) => normalizeOutput(output)),
 		};
 	});
 	const selectedNodeId =
@@ -609,4 +628,177 @@ export function normalizeNotebookSessionState(
 		dirty: state.dirty === true,
 		template: normalizeTemplateFrontMatter(state, notebookName, path),
 	};
+}
+
+/** The head record: everything of a state but its nodes. */
+function notebookHead(
+	state: NotebookSessionState,
+	selectedNodeId: string | null,
+): NotebookRecord {
+	return {
+		type: "head",
+		version: 2,
+		source: state.source,
+		notebookName: state.notebookName,
+		path: state.path,
+		fileSha: state.fileSha,
+		readmeSha: state.readmeSha,
+		selectedNodeId,
+		dirty: state.dirty,
+		template: state.template,
+	};
+}
+
+/** Split a state into records; a long assistant output becomes several. */
+export function notebookStateToRecords(
+	state: NotebookSessionState,
+): NotebookRecord[] {
+	const records: NotebookRecord[] = [
+		notebookHead(state, state.selectedNodeId),
+	];
+	const part = NOTEBOOK_OUTPUT_PART_CHARS;
+	for (const node of state.nodes) {
+		records.push({
+			type: "node",
+			id: node.id,
+			kind: node.kind,
+			prompt: node.prompt,
+		});
+		for (const output of node.outputs) {
+			if (output.kind !== "assistant") {
+				records.push({ type: "output", node: node.id, output });
+				continue;
+			}
+			const length = Math.max(output.text.length, output.thoughts.length);
+			// An empty output still gets its record: it is what marks a step
+			// as running.
+			for (let at = 0; at === 0 || at < length; at += part) {
+				records.push({
+					type: "output",
+					node: node.id,
+					output: {
+						kind: "assistant",
+						id: output.id,
+						text: output.text.slice(at, at + part),
+						thoughts: output.thoughts.slice(at, at + part),
+					},
+				});
+			}
+		}
+	}
+	return records;
+}
+
+/** Group records into save requests of about NOTEBOOK_SAVE_CHUNK_CHARS. */
+export function chunkNotebookRecords(
+	records: NotebookRecord[],
+	max = NOTEBOOK_SAVE_CHUNK_CHARS,
+): NotebookRecord[][] {
+	const chunks: NotebookRecord[][] = [];
+	let current: NotebookRecord[] = [];
+	let size = 0;
+	for (const item of records) {
+		const length = JSON.stringify(item).length;
+		if (current.length && size + length > max) {
+			chunks.push(current);
+			current = [];
+			size = 0;
+		}
+		current.push(item);
+		size += length;
+	}
+	if (current.length) chunks.push(current);
+	return chunks;
+}
+
+/**
+ * Whitelist and bound one record before it reaches the disk. Structure across
+ * records (node count, ids) is checked when the save is assembled.
+ */
+export function normalizeNotebookRecord(value: unknown): NotebookRecord {
+	const item = record(value);
+	if (item.type === "head") {
+		const head = normalizeNotebookSessionState({
+			...item,
+			version: 1,
+			nodes: [],
+		});
+		// The selection names a node, and the nodes come in later records: it
+		// is checked against them when the save is assembled.
+		const selectedNodeId =
+			typeof item.selectedNodeId === "string" &&
+			item.selectedNodeId.length <= 200
+				? item.selectedNodeId
+				: null;
+		return notebookHead(head, selectedNodeId);
+	}
+	if (item.type === "node") {
+		if (item.kind !== "notebook" && item.kind !== "input") {
+			throw new Error("Bad request: invalid notebook node kind");
+		}
+		return {
+			type: "node",
+			id: text(item.id, "node id", 200),
+			kind: item.kind,
+			prompt: text(item.prompt, "prompt"),
+		};
+	}
+	if (item.type === "output") {
+		return {
+			type: "output",
+			node: text(item.node, "node id", 200),
+			output: normalizeOutput(item.output, NOTEBOOK_OUTPUT_PART_CHARS),
+		};
+	}
+	throw new Error("Bad request: invalid notebook record");
+}
+
+/** Inverse of `notebookStateToRecords`; the result is validated as a whole. */
+export function notebookRecordsToState(
+	records: NotebookRecord[],
+): NotebookSessionState {
+	const [first, ...rest] = records;
+	if (!first || first.type !== "head") {
+		throw new Error("Bad request: notebook save must start with its head");
+	}
+	const nodes = new Map<string, NotebookNode>();
+	for (const item of rest) {
+		if (item.type === "head") {
+			throw new Error("Bad request: duplicate notebook head");
+		}
+		if (item.type === "node") {
+			if (nodes.has(item.id)) {
+				throw new Error("Bad request: duplicate notebook node id");
+			}
+			nodes.set(item.id, {
+				id: item.id,
+				kind: item.kind,
+				prompt: item.prompt,
+				outputs: [],
+			});
+			continue;
+		}
+		const node = nodes.get(item.node);
+		if (!node) throw new Error("Bad request: notebook output without node");
+		const output = item.output;
+		const started =
+			output.kind === "assistant"
+				? node.outputs.find(
+						(candidate) =>
+							candidate.kind === "assistant" &&
+							candidate.id === output.id,
+					)
+				: undefined;
+		if (started?.kind === "assistant" && output.kind === "assistant") {
+			started.text += output.text;
+			started.thoughts += output.thoughts;
+		} else {
+			node.outputs.push({ ...output });
+		}
+	}
+	return normalizeNotebookSessionState({
+		...first,
+		version: 1,
+		nodes: [...nodes.values()],
+	});
 }

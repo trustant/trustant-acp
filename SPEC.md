@@ -1057,8 +1057,14 @@ client cannot publish content the workbench never held, and it updates the
 README index when a template is added or renamed. There is no add endpoint:
 `save-template` creates and indexes a template whose file does not exist, so
 creation has exactly one path, and renaming happens in place. Session notebook state is
-persisted through `POST /api/sessions/notebook/get` and
-`PUT /api/sessions/notebook` as a whitelisted sidecar under `.acp-data`; it
+persisted through `POST /api/sessions/notebook/get`,
+`PUT /api/sessions/notebook` and `POST /api/sessions/notebook/append` as a
+whitelisted sidecar under `.acp-data`. A save is a sequence of records sent in
+chunks (trustant/trustant#340): the PUT writes the first chunk to a temporary
+file, each append adds one, and the chunk with `last: true` validates the
+assembled state and renames it to `notebooks/<sessionId>.jsonl`. A long
+assistant output is split into records of at most 100,000 characters, so a long
+step no longer makes the save fail. The sidecar
 contains notebook/ad-hoc nodes, execution outputs, selection, dirty state, and
 the provenance block, but no credentials. A fork copies this sidecar. New
 sessions start without one.

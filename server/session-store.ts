@@ -27,12 +27,28 @@
  * Message Date fields are serialized to ISO strings on write and rehydrated to
  * Date on read, matching the plugin's on-disk format (version: 1).
  */
-import { readFile, writeFile, mkdir, rm } from "fs/promises";
+import {
+	appendFile,
+	readFile,
+	rename,
+	writeFile,
+	mkdir,
+	rm,
+} from "fs/promises";
 import { join, isAbsolute, resolve } from "path";
 import type { ChatMessage, MessageContent } from "../src/types/chat";
 import type { SavedSessionInfo } from "../src/types/session";
-import type { NotebookSessionState } from "../src/types/notebook";
-import { normalizeNotebookSessionState } from "../src/services/notebook";
+import type {
+	NotebookRecord,
+	NotebookSessionState,
+} from "../src/types/notebook";
+import {
+	chunkNotebookRecords,
+	normalizeNotebookRecord,
+	normalizeNotebookSessionState,
+	notebookRecordsToState,
+	notebookStateToRecords,
+} from "../src/services/notebook";
 
 /** Maximum number of saved sessions to keep (mirrors the plugin). */
 const MAX_SAVED_SESSIONS = 50;
@@ -59,6 +75,9 @@ export class SessionStore {
 	/** Serializes index writes to avoid lost updates under concurrency. */
 	private writeLock: Promise<void> = Promise.resolve();
 	private readonly notebookWriteLocks = new Map<string, Promise<void>>();
+	/** The save in progress of each session: appends must name it. */
+	private readonly notebookSaves = new Map<string, string>();
+	private notebookSaveSeq = 0;
 
 	constructor(dataDir: string) {
 		this.dataDir = isAbsolute(dataDir)
@@ -201,25 +220,24 @@ export class SessionStore {
 
 	// ---- notebook session sidecars ----------------------------------------
 
-	private notebookFilePath(sessionId: string): string {
+	/**
+	 * The sidecar is `<id>.jsonl`, one record per line (trustant/trustant#340).
+	 * `<id>.json` is the single-document sidecar written before that: still
+	 * read, and removed by the next save.
+	 */
+	private notebookFilePath(sessionId: string, ext = "jsonl"): string {
 		const safeId = sessionId.replace(/[^a-zA-Z0-9_-]/g, "_");
-		return join(this.notebooksDir, `${safeId}.json`);
+		return join(this.notebooksDir, `${safeId}.${ext}`);
 	}
 
-	async saveNotebookState(
+	/** Run one sidecar operation after the session's previous ones. */
+	private async notebookLocked(
 		sessionId: string,
-		state: NotebookSessionState,
+		operation: () => Promise<void>,
 	): Promise<void> {
-		const normalized = normalizeNotebookSessionState(state);
 		const previous =
 			this.notebookWriteLocks.get(sessionId) ?? Promise.resolve();
-		const write = previous.catch(() => {}).then(async () => {
-			await mkdir(this.notebooksDir, { recursive: true });
-			await writeFile(
-				this.notebookFilePath(sessionId),
-				JSON.stringify(normalized, null, 2),
-			);
-		});
+		const write = previous.catch(() => {}).then(operation);
 		this.notebookWriteLocks.set(sessionId, write);
 		try {
 			await write;
@@ -230,12 +248,116 @@ export class SessionStore {
 		}
 	}
 
+	private static notebookLines(records: unknown): string {
+		if (!Array.isArray(records) || records.length === 0) {
+			throw new Error("Bad request: invalid notebook records");
+		}
+		return records
+			.map((item) => `${JSON.stringify(normalizeNotebookRecord(item))}\n`)
+			.join("");
+	}
+
+	private static parseNotebookLines(text: string): NotebookRecord[] {
+		return text
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => normalizeNotebookRecord(JSON.parse(line)));
+	}
+
+	/**
+	 * Start a save: WRITE its first chunk to the temporary file, replacing an
+	 * unfinished save. WHY a temporary file: the save spans several requests,
+	 * and a reader must never see half of it; a rejected or abandoned save
+	 * leaves the previous sidecar in place.
+	 */
+	async writeNotebookChunk(
+		sessionId: string,
+		saveId: string,
+		records: unknown,
+		last: boolean,
+	): Promise<void> {
+		const lines = SessionStore.notebookLines(records);
+		await this.notebookLocked(sessionId, async () => {
+			await mkdir(this.notebooksDir, { recursive: true });
+			await writeFile(this.notebookFilePath(sessionId, "jsonl.tmp"), lines);
+			this.notebookSaves.set(sessionId, saveId);
+			if (last) await this.commitNotebookSave(sessionId);
+		});
+	}
+
+	/** Continue a save: APPEND a chunk. Only the save in progress may. */
+	async appendNotebookChunk(
+		sessionId: string,
+		saveId: string,
+		records: unknown,
+		last: boolean,
+	): Promise<void> {
+		const lines = SessionStore.notebookLines(records);
+		await this.notebookLocked(sessionId, async () => {
+			if (this.notebookSaves.get(sessionId) !== saveId) {
+				throw new Error(
+					"Conflict: this notebook save was replaced by a newer one",
+				);
+			}
+			await appendFile(
+				this.notebookFilePath(sessionId, "jsonl.tmp"),
+				lines,
+			);
+			if (last) await this.commitNotebookSave(sessionId);
+		});
+	}
+
+	/** Validate the assembled save, then put it in place atomically. */
+	private async commitNotebookSave(sessionId: string): Promise<void> {
+		const tmp = this.notebookFilePath(sessionId, "jsonl.tmp");
+		this.notebookSaves.delete(sessionId);
+		try {
+			notebookRecordsToState(
+				SessionStore.parseNotebookLines(await readFile(tmp, "utf8")),
+			);
+		} catch (error) {
+			await rm(tmp, { force: true });
+			throw error;
+		}
+		await rename(tmp, this.notebookFilePath(sessionId));
+		await rm(this.notebookFilePath(sessionId, "json"), { force: true });
+	}
+
+	/** Save a whole state through the same write-then-append path. */
+	async saveNotebookState(
+		sessionId: string,
+		state: NotebookSessionState,
+	): Promise<void> {
+		const chunks = chunkNotebookRecords(
+			notebookStateToRecords(normalizeNotebookSessionState(state)),
+		);
+		const saveId = `server-${++this.notebookSaveSeq}`;
+		for (let i = 0; i < chunks.length; i++) {
+			const last = i === chunks.length - 1;
+			if (i === 0) {
+				await this.writeNotebookChunk(sessionId, saveId, chunks[i], last);
+			} else {
+				await this.appendNotebookChunk(sessionId, saveId, chunks[i], last);
+			}
+		}
+	}
+
 	async loadNotebookState(
 		sessionId: string,
 	): Promise<NotebookSessionState | null> {
 		try {
+			return notebookRecordsToState(
+				SessionStore.parseNotebookLines(
+					await readFile(this.notebookFilePath(sessionId), "utf8"),
+				),
+			);
+		} catch (error) {
+			if (error instanceof SyntaxError) return null;
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+		try {
 			const value = JSON.parse(
-				await readFile(this.notebookFilePath(sessionId), "utf8"),
+				await readFile(this.notebookFilePath(sessionId, "json"), "utf8"),
 			);
 			return normalizeNotebookSessionState(value);
 		} catch (error) {
@@ -254,6 +376,9 @@ export class SessionStore {
 	}
 
 	async deleteNotebookState(sessionId: string): Promise<void> {
-		await rm(this.notebookFilePath(sessionId), { force: true });
+		this.notebookSaves.delete(sessionId);
+		for (const ext of ["jsonl", "jsonl.tmp", "json"]) {
+			await rm(this.notebookFilePath(sessionId, ext), { force: true });
+		}
 	}
 }

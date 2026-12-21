@@ -93,6 +93,15 @@ export interface RouteContext {
 
 const notebookGitHub = new NotebookGitHubService();
 
+/** The id tying the chunks of one notebook save together. */
+function notebookSaveId(body: SaveNotebookSessionRequest): string {
+	const id = body.saveId;
+	if (typeof id !== "string" || !id || id.length > 100) {
+		throw new Error("Bad request: invalid notebook save id");
+	}
+	return id;
+}
+
 export const routes = {
 	"GET /api/agents": (ctx: RouteContext): AgentsResponse => ({
 		agents: listConfigAgents(ctx.config).map((a) => ({
@@ -353,7 +362,29 @@ export const routes = {
 		ctx: RouteContext,
 		body: SaveNotebookSessionRequest,
 	): Promise<{ ok: true }> => {
-		await ctx.store.saveNotebookState(body.sessionId, body.state);
+		if (body.state) {
+			await ctx.store.saveNotebookState(body.sessionId, body.state);
+		} else {
+			await ctx.store.writeNotebookChunk(
+				body.sessionId,
+				notebookSaveId(body),
+				body.records,
+				body.last === true,
+			);
+		}
+		return { ok: true };
+	},
+
+	"POST /api/sessions/notebook/append": async (
+		ctx: RouteContext,
+		body: SaveNotebookSessionRequest,
+	): Promise<{ ok: true }> => {
+		await ctx.store.appendNotebookChunk(
+			body.sessionId,
+			notebookSaveId(body),
+			body.records,
+			body.last === true,
+		);
 		return { ok: true };
 	},
 

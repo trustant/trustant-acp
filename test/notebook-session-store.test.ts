@@ -15,12 +15,18 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SessionStore } from "../server/session-store";
 import type { NotebookSessionState } from "../src/types/notebook";
+import {
+	NOTEBOOK_OUTPUT_PART_CHARS,
+	NOTEBOOK_SAVE_CHUNK_CHARS,
+	chunkNotebookRecords,
+	notebookStateToRecords,
+} from "../src/services/notebook";
 
 const dirs: string[] = [];
 
@@ -75,5 +81,94 @@ describe("notebook session persistence", () => {
 		await store.deleteSession("source");
 		expect(await store.loadNotebookState("source")).toBeNull();
 		expect(await store.loadNotebookState("fork")).toEqual(state());
+	});
+
+	async function store() {
+		const dir = await mkdtemp(join(tmpdir(), "truacp-notebook-"));
+		dirs.push(dir);
+		return { dir, store: new SessionStore(dir) };
+	}
+
+	it("writes the first chunk and appends the rest of a long output", async () => {
+		const { dir, store: s } = await store();
+		const long = state();
+		const output = long.nodes[0].outputs[0];
+		if (output.kind !== "assistant") throw new Error("unexpected");
+		// Over the old 200,000 bound, and over one part and one request.
+		output.text = "x".repeat(NOTEBOOK_SAVE_CHUNK_CHARS + 250_001);
+		output.thoughts = "y".repeat(NOTEBOOK_OUTPUT_PART_CHARS + 1);
+		long.nodes[0].outputs.push({
+			kind: "tool",
+			id: "tool",
+			title: "read",
+			status: "completed",
+		});
+		const chunks = chunkNotebookRecords(notebookStateToRecords(long));
+		expect(chunks.length).toBeGreaterThan(1);
+		await s.writeNotebookChunk("long", "a", chunks[0], false);
+		// Nothing is visible until the last chunk commits the save.
+		expect(await s.loadNotebookState("long")).toBeNull();
+		for (let i = 1; i < chunks.length; i++) {
+			await s.appendNotebookChunk(
+				"long",
+				"a",
+				chunks[i],
+				i === chunks.length - 1,
+			);
+		}
+		expect(await s.loadNotebookState("long")).toEqual(long);
+		const lines = (
+			await readFile(join(dir, "notebooks", "long.jsonl"), "utf8")
+		)
+			.split("\n")
+			.filter(Boolean);
+		expect((JSON.parse(lines[0]) as { type: string }).type).toBe("head");
+		expect(Math.max(...lines.map((line) => line.length))).toBeLessThan(
+			2 * NOTEBOOK_OUTPUT_PART_CHARS + 1_000,
+		);
+		// The whole-state save takes the same path.
+		await s.saveNotebookState("whole", long);
+		expect(await s.loadNotebookState("whole")).toEqual(long);
+	});
+
+	it("refuses an append of a replaced save and keeps the previous sidecar", async () => {
+		const { store: s } = await store();
+		await s.saveNotebookState("session", state());
+		const records = notebookStateToRecords(state());
+		await s.writeNotebookChunk("session", "old", [records[0]], false);
+		await s.writeNotebookChunk("session", "new", [records[0]], false);
+		await expect(
+			s.appendNotebookChunk("session", "old", records.slice(1), true),
+		).rejects.toThrow(/^Conflict:/);
+		// An invalid save is dropped at commit.
+		await expect(
+			s.appendNotebookChunk(
+				"session",
+				"new",
+				[
+					{
+						type: "output",
+						node: "missing",
+						output: { kind: "tool", id: "t", title: "x", status: "y" },
+					},
+				],
+				true,
+			),
+		).rejects.toThrow(/^Bad request:/);
+		expect(await s.loadNotebookState("session")).toEqual(state());
+		await expect(
+			s.appendNotebookChunk("session", "new", records.slice(1), true),
+		).rejects.toThrow(/^Conflict:/);
+	});
+
+	it("reads a sidecar written before the chunked format, then replaces it", async () => {
+		const { dir, store: s } = await store();
+		await mkdir(join(dir, "notebooks"), { recursive: true });
+		const legacy = join(dir, "notebooks", "old.json");
+		await writeFile(legacy, JSON.stringify(state()));
+		expect(await s.loadNotebookState("old")).toEqual(state());
+		await s.saveNotebookState("old", { ...state(), dirty: true });
+		expect((await s.loadNotebookState("old"))?.dirty).toBe(true);
+		await expect(readFile(legacy, "utf8")).rejects.toThrow();
 	});
 });

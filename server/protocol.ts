@@ -228,8 +228,16 @@ export interface NotebookSaveTemplateResponse {
 export interface NotebookSessionRequest {
 	sessionId: string;
 }
+/**
+ * A whole state (older clients, one request), or one chunk of a save: PUT
+ * writes the first chunk, POST .../append appends the others, and the chunk
+ * with `last` commits the save (trustant/trustant#340).
+ */
 export interface SaveNotebookSessionRequest extends NotebookSessionRequest {
-	state: NotebookSessionState;
+	state?: NotebookSessionState;
+	saveId?: string;
+	records?: unknown[];
+	last?: boolean;
 }
 export interface NotebookSessionResponse {
 	state: NotebookSessionState | null;

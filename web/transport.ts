@@ -50,6 +50,10 @@ interface LocalTemplateResponse {
 	prompts: string[];
 }
 import type { ShellExecutionResult } from "../server/shell-executor";
+import {
+	chunkNotebookRecords,
+	notebookStateToRecords,
+} from "../src/services/notebook";
 
 export interface AgentInfo {
 	id: string;
@@ -68,6 +72,9 @@ type UpdateListener = (update: SessionUpdate) => void;
 
 export class AcpTransport {
 	private readonly base: string;
+	/** Notebook saves run one after the other; see saveNotebookSession. */
+	private notebookSaveChain: Promise<void> = Promise.resolve();
+	private readonly notebookSaveSeq = new Map<string, number>();
 	private ws: WebSocket | null = null;
 	private readonly listeners = new Set<UpdateListener>();
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -303,7 +310,32 @@ export class AcpTransport {
 		sessionId: string,
 		state: NotebookSessionState,
 	): Promise<void> {
-		await this.call("PUT /api/sessions/notebook", { sessionId, state });
+		// WHY (trustant/trustant#340): a save is several requests, so two of
+		// them must not interleave. Each waits for the previous one, and one
+		// overtaken by a newer state before it starts is skipped.
+		const seq = (this.notebookSaveSeq.get(sessionId) ?? 0) + 1;
+		this.notebookSaveSeq.set(sessionId, seq);
+		const run = this.notebookSaveChain.catch(() => {}).then(async () => {
+			if (this.notebookSaveSeq.get(sessionId) !== seq) return;
+			const saveId = `${Date.now().toString(36)}-${seq}`;
+			const chunks = chunkNotebookRecords(notebookStateToRecords(state));
+			for (let i = 0; i < chunks.length; i++) {
+				// The first chunk is written, the others are appended.
+				await this.call(
+					i === 0
+						? "PUT /api/sessions/notebook"
+						: "/api/sessions/notebook/append",
+					{
+						sessionId,
+						saveId,
+						records: chunks[i],
+						last: i === chunks.length - 1,
+					},
+				);
+			}
+		});
+		this.notebookSaveChain = run;
+		await run;
 	}
 
 	// ---- GitHub-backed notebooks ------------------------------------------
