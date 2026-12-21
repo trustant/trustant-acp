@@ -1578,6 +1578,10 @@ export default function trustantRuntimeExtension(
 			// Upstream Pi routes this extension action to the active RPC abort
 			// handler. It cancels the current provider run without invalidating
 			// the durable session or imposing any budget on later turns.
+			// stderr ends up in Trustant's truacp.err (trustant/trustant#338).
+			console.error(
+				"run_aborted_by_trustant reason=\"the model kept repeating the same text\"",
+			);
 			ctx.abort();
 		}
 	});

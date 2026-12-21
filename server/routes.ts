@@ -23,6 +23,7 @@
  * and returning a JSON-serializable value; the server wrapper handles routing,
  * body parsing, and error→503/400 mapping.
  */
+import { errorText } from "./diagnostics";
 import type { SessionHost } from "./session-host";
 import type { SessionStore } from "./session-store";
 import type { StandaloneConfig } from "./config-store";
@@ -162,11 +163,42 @@ export const routes = {
 		body: PromptRequest,
 	): Promise<PromptResponse> => {
 		const client = ctx.host.clientForSession(body.sessionId);
-		const stopReason = await client.sendPrompt(
-			body.sessionId,
-			body.content,
-		);
-		return { ok: true, stopReason };
+		// The log has the outcome of each prompt, never its text. A start with
+		// no end is a turn that hangs (trustant/trustant#338).
+		const session = body.sessionId;
+		const startedAt = Date.now();
+		if (client.hasOpenPrompt()) {
+			ctx.host.diagnostic("concurrent_prompt", {
+				session,
+				reason: "another prompt is still being answered",
+			});
+		}
+		ctx.host.diagnostic("prompt_start", { session });
+		try {
+			const stopReason = await client.sendPrompt(
+				body.sessionId,
+				body.content,
+			);
+			const event =
+				stopReason === "end_turn"
+					? "prompt_end"
+					: stopReason === "cancelled"
+						? "prompt_INTERRUPTED"
+						: "prompt_end_ABNORMAL";
+			ctx.host.diagnostic(event, {
+				session,
+				stopReason,
+				ms: Date.now() - startedAt,
+			});
+			return { ok: true, stopReason };
+		} catch (error) {
+			ctx.host.diagnostic("prompt_error", {
+				session,
+				ms: Date.now() - startedAt,
+				error: errorText(error),
+			});
+			throw error;
+		}
 	},
 
 	"POST /api/session/cancel": async (
@@ -174,6 +206,10 @@ export const routes = {
 		body: CancelRequest,
 	): Promise<{ ok: true }> => {
 		const client = ctx.host.clientForSession(body.sessionId);
+		ctx.host.diagnostic("prompt_cancel", {
+			session: body.sessionId,
+			by: "user",
+		});
 		await client.cancel(body.sessionId);
 		return { ok: true };
 	},

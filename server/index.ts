@@ -44,6 +44,7 @@ import { buildRuntime, buildAgentConfig, agentWorkingDirectory } from "./acp-hos
 import { SessionStore } from "./session-store";
 import { SessionHost } from "./session-host";
 import { routes, type RouteContext, type RouteKey } from "./routes";
+import { diagnostic, installProcessDiagnostics } from "./diagnostics";
 import { WS_PATH, type WsEvent } from "./protocol";
 import { WEB_BUNDLE } from "./web-bundle.generated";
 
@@ -333,10 +334,27 @@ async function runServer(
 
 	const wss = new WebSocketServer({ server: httpServer, path: WS_PATH });
 	wss.on("connection", (ws) => {
+		// Two browsers share one agent, and can stop each other's prompts.
+		if (sockets.size > 0) {
+			host.diagnostic("concurrent_browsers", {
+				connected: sockets.size + 1,
+			});
+		}
 		sockets.add(ws);
 		ws.send(JSON.stringify({ type: "connected" } satisfies WsEvent));
-		ws.on("close", () => sockets.delete(ws));
-		ws.on("error", () => sockets.delete(ws));
+		ws.on("close", (code) => {
+			sockets.delete(ws);
+			if (host.hasOpenPrompt()) {
+				host.diagnostic("browser_disconnected_DURING_PROMPT", {
+					code,
+					connected: sockets.size,
+				});
+			}
+		});
+		ws.on("error", (error) => {
+			sockets.delete(ws);
+			host.diagnostic("browser_socket_error", { error: String(error) });
+		});
 	});
 
 	const port = config.server.port;
@@ -359,14 +377,15 @@ async function runServer(
 			`  Agents: ${Object.keys(config.agents).join(", ")}`,
 	);
 
-	const shutdown = async (): Promise<void> => {
+	const shutdown = async (signal: string): Promise<void> => {
+		diagnostic("shutdown", { signal });
 		console.error("\nShutting down…");
 		await host.shutdown();
 		httpServer.close();
 		process.exit(0);
 	};
-	process.on("SIGINT", () => void shutdown());
-	process.on("SIGTERM", () => void shutdown());
+	process.on("SIGINT", () => void shutdown("SIGINT"));
+	process.on("SIGTERM", () => void shutdown("SIGTERM"));
 }
 
 async function handleRequest(
@@ -440,6 +459,11 @@ async function handleRequest(
 		else if (/^Upstream:|^Partial mutation:/.test(message)) status = 502;
 		else if (/not initialized|Unknown agent|No live client/.test(message))
 			status = 409;
+		ctx.host.diagnostic("api_error", {
+			route: key,
+			status,
+			error: message,
+		});
 		send(res, status, { error: message });
 	}
 }
@@ -470,6 +494,7 @@ if (argv.includes("--cli")) {
 		process.exit(1);
 	});
 } else {
+	installProcessDiagnostics();
 	runServer(configPath, startDir, portOverride, envPath).catch((err) => {
 		console.error("✗ server failed:", err);
 		process.exit(1);

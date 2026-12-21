@@ -1138,6 +1138,15 @@ The complete product contract is [spec/notebook.md](../spec/notebook.md).
 - **Phase 1**: from a terminal, server spawns `pi` in a chosen cwd, completes `initialize`→`newSession`→`sendPrompt`, and streams `agent_message_chunk`s to stdout. Repeat for `hermes`.
 - **End-to-end**: open `localhost:PORT`, start a chat, send a prompt, see streamed response + a tool call with diff, approve a permission, fork/resume a session, export to markdown. `config.json` alone (plus `.env`) fully configures agents, cwd, and display.
 
+## Diagnostics on stderr (trustant/trustant#338)
+
+`server/diagnostics.ts` writes one redacted line per abnormal event, and the
+start and end of processes and prompts, to stderr:
+`<ISO time> [truacp|pi-acp|pi|agent:<id>] <event> key=value …`. The agent's
+stderr is copied there too, line by line; pi-acp labels its own lines and those
+of pi. Trustant saves the stream as `$WORKSPACE_DIR/truacp.err`. Prompts,
+replies, tool output and environment values are never written.
+
 ## Upstream Pi runtime ownership (issue #71)
 
 This section supersedes earlier fork-specific Pi packaging language. Trustant

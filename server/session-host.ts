@@ -26,7 +26,7 @@
  * event, so the browser sees exactly what the ACP core emits.
  */
 import { AcpClient } from "../src/acp/acp-client";
-import type { AcpRuntimeConfig } from "../src/acp/acp-runtime";
+import type { AcpRuntimeConfig, AgentDiagnostic } from "../src/acp/acp-runtime";
 import type { SessionUpdate, InitializeResult } from "../src/types/session";
 import {
 	type StandaloneConfig,
@@ -41,6 +41,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { redactSensitiveValue } from "./redaction";
 import {
+	AgentStderrLog,
+	diagnostic,
+	errorText,
+	type DiagnosticFields,
+} from "./diagnostics";
+import {
 	TRUSTANT_THINKING_VALUES,
 	type TrustantThinking,
 } from "../extensions/trustant-runtime";
@@ -52,6 +58,7 @@ export class SessionHost {
 	private readonly clients = new Map<string, AcpClient>();
 	private readonly sessionDirectories = new Map<string, string>();
 	private readonly redactionSecrets = new Map<string, string[]>();
+	private readonly stderrLogs = new Map<string, AgentStderrLog>();
 	private readonly runtime: AcpRuntimeConfig;
 	/**
 	 * Runtime override of the default cwd, set by `setProjectDir` (POST
@@ -67,7 +74,71 @@ export class SessionHost {
 		clientVersion: string,
 		private emit: EventSink,
 	) {
-		this.runtime = buildRuntime(config, clientVersion);
+		this.runtime = {
+			...buildRuntime(config, clientVersion),
+			onAgentDiagnostic: (event) => this.logAgent(event),
+		};
+	}
+
+	/** Record an event in the diagnostic log, without known credentials. */
+	diagnostic(event: string, fields: DiagnosticFields = {}): void {
+		diagnostic(event, fields, [...this.redactionSecrets.values()].flat());
+	}
+
+	private logAgent(event: AgentDiagnostic): void {
+		const agent = event.agentId;
+		switch (event.type) {
+			case "spawn":
+				this.diagnostic("agent_start", { agent, pid: event.pid });
+				break;
+			case "spawn_error":
+				this.diagnostic("agent_start_failed", {
+					agent,
+					error: errorText(event.error),
+				});
+				break;
+			case "exit":
+				this.diagnostic(
+					event.requested ? "agent_exit" : "agent_exit_UNEXPECTED",
+					{
+						agent,
+						code: event.code,
+						signal: event.signal,
+					},
+				);
+				break;
+			case "stderr":
+				this.agentStderr(agent).push(event.text);
+				break;
+			case "abnormal":
+				this.diagnostic(event.event, {
+					agent,
+					error:
+						event.error === undefined
+							? undefined
+							: errorText(event.error),
+				});
+				break;
+			case "close":
+				this.agentStderr(agent).flush();
+				break;
+		}
+	}
+
+	/** True while any agent is still answering a prompt. */
+	hasOpenPrompt(): boolean {
+		return [...this.clients.values()].some((c) => c.hasOpenPrompt());
+	}
+
+	private agentStderr(agentId: string): AgentStderrLog {
+		let log = this.stderrLogs.get(agentId);
+		if (!log) {
+			log = new AgentStderrLog(agentId, () =>
+				[...this.redactionSecrets.values()].flat(),
+			);
+			this.stderrLogs.set(agentId, log);
+		}
+		return log;
 	}
 
 	/** Default working directory when a request omits cwd. */
@@ -130,6 +201,18 @@ export class SessionHost {
 			agentId,
 			agentConfig.redactionSecrets ?? [],
 		);
+
+		// One agent process serves every browser: a second tab, a reload or an
+		// agent switch stops the running one, and any prompt it is answering.
+		for (const [id, client] of this.clients) {
+			if (!client.isInitialized()) continue;
+			this.diagnostic(
+				client.hasOpenPrompt()
+					? "agent_replaced_DURING_PROMPT"
+					: "agent_replaced",
+				{ agent: id, by: agentId, reason: "a browser initialized the chat" },
+			);
+		}
 
 		// WHY: managed MCP servers own stateful per-agent resources. Keeping an
 		// initialized client for a previously selected agent would leave a

@@ -53,4 +53,24 @@ export interface AcpRuntimeConfig {
 	 * storage. Called just before spawn so the latest value is used.
 	 */
 	resolveSecret(secretId: string): string;
+
+	/** Receives the agent process' lifecycle events and stderr, for a log. */
+	onAgentDiagnostic?(event: AgentDiagnostic): void;
 }
+
+export type AgentDiagnostic = { agentId: string } & (
+	| { type: "spawn"; pid?: number }
+	| { type: "spawn_error"; error: Error }
+	| {
+			type: "exit";
+			code: number | null;
+			signal: string | null;
+			/** True when this client stopped the agent itself. */
+			requested: boolean;
+	  }
+	| { type: "stderr"; text: string }
+	/** Anything else that is not normal processing. */
+	| { type: "abnormal"; event: string; error?: unknown }
+	/** The process ended and all its output was delivered. */
+	| { type: "close" }
+);

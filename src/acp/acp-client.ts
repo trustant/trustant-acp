@@ -178,6 +178,8 @@ export class AcpClient {
 
 	// Prompt state (reset per sendPrompt)
 	private recentStderr = "";
+	/** Prompts sent to the agent and not answered yet, for diagnostics. */
+	private openPrompts = 0;
 
 	private logger: Logger;
 
@@ -368,6 +370,11 @@ export class AcpClient {
 				`[AcpClient] ${agentLabel} process spawned successfully, PID:`,
 				agentProcess.pid,
 			);
+			this.runtime.onAgentDiagnostic?.({
+				type: "spawn",
+				agentId: config.id,
+				pid: agentProcess.pid,
+			});
 		});
 
 		agentProcess.on("error", (error) => {
@@ -375,6 +382,11 @@ export class AcpClient {
 				`[AcpClient] ${agentLabel} process error:`,
 				error,
 			);
+			this.runtime.onAgentDiagnostic?.({
+				type: "spawn_error",
+				agentId: config.id,
+				error,
+			});
 
 			const processError: ProcessError = {
 				type: "spawn_failed",
@@ -403,6 +415,14 @@ export class AcpClient {
 				"signal:",
 				signal,
 			);
+			this.runtime.onAgentDiagnostic?.({
+				type: "exit",
+				agentId: config.id,
+				code,
+				signal,
+				// killProcessTree drops the reference before the exit arrives.
+				requested: this.agentProcess !== agentProcess,
+			});
 
 			if (code === 127) {
 				this.logger.error(`[AcpClient] Command not found: ${command}`);
@@ -434,11 +454,20 @@ export class AcpClient {
 				"signal:",
 				signal,
 			);
+			this.runtime.onAgentDiagnostic?.({
+				type: "close",
+				agentId: config.id,
+			});
 		});
 
 		agentProcess.stderr?.setEncoding("utf8");
 		agentProcess.stderr?.on("data", (data) => {
 			this.logger.log(`[AcpClient] ${agentLabel} stderr:`, data);
+			this.runtime.onAgentDiagnostic?.({
+				type: "stderr",
+				agentId: config.id,
+				text: String(data),
+			});
 			// Keep a rolling window of recent stderr for error diagnostics
 			this.recentStderr += data;
 			if (this.recentStderr.length > 8192) {
@@ -658,6 +687,7 @@ export class AcpClient {
 
 		this.handler.resetUpdateCount();
 		this.recentStderr = "";
+		this.openPrompts++;
 
 		try {
 			// Convert domain PromptContent to ACP ContentBlock
@@ -704,17 +734,40 @@ export class AcpClient {
 					this.logger.log(
 						"[AcpClient] Agent returned end_turn with no session updates (may be expected for some commands)",
 					);
+					this.reportAbnormal("prompt_ended_without_output");
 				}
 			}
 			return promptResult.stopReason;
 		} catch (error: unknown) {
 			// These stay non-fatal for the chat, but are reported as what they
 			// are so a template step is not marked run.
-			if (isUserAbortedError(error)) return "cancelled";
-			if (isEmptyResponseError(error)) return "end_turn";
+			if (isUserAbortedError(error)) {
+				this.reportAbnormal("prompt_aborted_by_agent", error);
+				return "cancelled";
+			}
+			if (isEmptyResponseError(error)) {
+				this.reportAbnormal("empty_response", error);
+				return "end_turn";
+			}
 			this.logger.error("[AcpClient] Prompt Error:", error);
 			throw error;
+		} finally {
+			this.openPrompts--;
 		}
+	}
+
+	/** True while a prompt waits for the agent's answer. */
+	hasOpenPrompt(): boolean {
+		return this.openPrompts > 0;
+	}
+
+	private reportAbnormal(event: string, error?: unknown): void {
+		this.runtime.onAgentDiagnostic?.({
+			type: "abnormal",
+			agentId: this.currentConfig?.id ?? "",
+			event,
+			error,
+		});
 	}
 
 	/**
@@ -735,6 +788,7 @@ export class AcpClient {
 			);
 		} catch (error) {
 			this.logger.warn("[AcpClient] Failed to send cancellation:", error);
+			this.reportAbnormal("cancel_failed", error);
 		} finally {
 			this.cancelAllOperations();
 		}
