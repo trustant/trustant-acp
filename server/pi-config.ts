@@ -124,6 +124,21 @@ async function readStoredPiConfig(): Promise<StoredPiConfig | null> {
 	};
 }
 
+/** Models that accept images, named as the model selector does: provider/id. */
+export async function piImageModels(): Promise<string[]> {
+	const { providers } = await readJSONObject(piModelsPath());
+	return Object.entries(
+		(providers ?? {}) as Record<
+			string,
+			{ models?: { id?: unknown; input?: unknown }[] } | null
+		>,
+	).flatMap(([name, provider]) =>
+		(Array.isArray(provider?.models) ? provider.models : [])
+			.filter((m) => Array.isArray(m.input) && m.input.includes("image"))
+			.map((m) => `${name}/${String(m.id)}`),
+	);
+}
+
 /**
  * Resolve Pi's provider credential server-side. Trustant writes the real key
  * to auth.json and leaves an environment reference in models.json; standalone

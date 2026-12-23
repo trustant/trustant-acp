@@ -33,7 +33,9 @@ import type {
 	SavedSessionInfo,
 } from "../src/types/session";
 import type { PromptContent, ChatMessage } from "../src/types/chat";
-import type { WsEvent } from "../server/protocol";
+import type { AttachmentSupport, WsEvent } from "../server/protocol";
+import type { DesignContent, DesignSummary } from "../server/designs";
+import type { FigmaImport } from "../server/figma";
 import type { PromptMode } from "./session-config";
 import type {
 	NotebookDocumentResponse,
@@ -499,6 +501,26 @@ export class AcpTransport {
 		model?: string;
 	}): Promise<void> {
 		await this.call("/api/pi/config/set", cfg);
+	}
+
+	/** Which models accept images, and whether Figma links can be read. */
+	async attachmentSupport(): Promise<AttachmentSupport> {
+		return this.call("/api/attachments/support");
+	}
+
+	async importFigma(link: string, nodeId?: string): Promise<FigmaImport> {
+		return this.call("/api/figma/import", { link, nodeId });
+	}
+
+	async listDesigns(): Promise<DesignSummary[]> {
+		const { designs } = await this.call<{ designs: DesignSummary[] }>(
+			"/api/designs/list",
+		);
+		return designs;
+	}
+
+	async readDesign(id: string): Promise<DesignContent> {
+		return this.call("/api/designs/read", { id });
 	}
 
 	/** Store the managed Pi Thinking value (applied on the next provider request). */

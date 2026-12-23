@@ -33,9 +33,17 @@ import {
 	readPiConfig,
 	writePiProvider,
 	piHello,
+	piImageModels,
 	type PiConfig,
 	type PiHelloResult,
 } from "./pi-config";
+import { figmaToken, importFigma, type FigmaImport } from "./figma";
+import {
+	listDesigns,
+	readDesign,
+	type DesignContent,
+	type DesignSummary,
+} from "./designs";
 import { statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { NotebookGitHubService } from "./notebook-github";
@@ -83,6 +91,8 @@ import type {
 	NotebookMutationResponse,
 	NotebookSessionResponse,
 	PiThinkingRequest,
+	AttachmentSupport,
+	FigmaImportRequest,
 } from "./protocol";
 
 export interface RouteContext {
@@ -552,6 +562,34 @@ export const routes = {
 		});
 		return { ok: true };
 	},
+
+	// ---- attachments of a Build message ------------------------------------
+
+	"POST /api/attachments/support": async (): Promise<AttachmentSupport> => ({
+		imageModels: await piImageModels(),
+		figma: figmaToken() !== "",
+	}),
+
+	"POST /api/figma/import": (
+		_ctx: RouteContext,
+		body: FigmaImportRequest,
+	): Promise<FigmaImport> =>
+		importFigma(
+			String(body.link ?? ""),
+			body.nodeId === undefined ? undefined : String(body.nodeId),
+		),
+
+	"POST /api/designs/list": async (
+		ctx: RouteContext,
+	): Promise<{ designs: DesignSummary[] }> => ({
+		designs: listDesigns(ctx.host.projectDir()),
+	}),
+
+	"POST /api/designs/read": async (
+		ctx: RouteContext,
+		body: { id?: unknown },
+	): Promise<DesignContent> =>
+		readDesign(ctx.host.projectDir(), String(body.id ?? "")),
 
 	"POST /api/pi/thinking": async (
 		ctx: RouteContext,

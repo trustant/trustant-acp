@@ -271,3 +271,18 @@ export type WsEvent =
 
 /** The single WS path the server listens on. */
 export const WS_PATH = "/ws";
+
+/** POST /api/attachments/support response. */
+export interface AttachmentSupport {
+	/** provider/id of the models that accept images. */
+	imageModels: string[];
+	/** Whether a Figma token is configured. */
+	figma: boolean;
+}
+
+/** POST /api/figma/import */
+export interface FigmaImportRequest {
+	link: string;
+	/** Frame chosen from the list a link to a whole file returns. */
+	nodeId?: string;
+}

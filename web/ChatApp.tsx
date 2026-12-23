@@ -48,6 +48,16 @@ import {
 	createPromptHistoryCursor,
 	navigatePromptHistory,
 } from "./prompt-history";
+import { AttachmentPicker } from "./AttachmentPicker";
+import {
+	imageProblem,
+	MAX_ATTACHMENTS,
+	promptWithAttachments,
+	readImage,
+	type Attachment,
+} from "./attachments";
+import type { AttachmentSupport } from "../server/protocol";
+import type { PromptContent } from "../src/types/chat";
 import {
 	applyManagedSessionConfig,
 	managedReasoningConfig,
@@ -115,6 +125,7 @@ interface UserTurn {
 	kind: "user";
 	id: string;
 	text: string;
+	attachments?: Attachment[];
 }
 interface AssistantTurn {
 	kind: "assistant";
@@ -182,6 +193,11 @@ const PROMPT_MODE_OPTIONS: { value: PromptMode; label: string }[] = [
 	{ value: "build", label: "Build" },
 ];
 
+const NO_ATTACHMENT_SUPPORT: AttachmentSupport = {
+	imageModels: [],
+	figma: false,
+};
+
 let localId = 0;
 
 function nextId(prefix: string): string {
@@ -245,6 +261,11 @@ export function ChatApp(): React.ReactElement {
 	);
 	const [input, setInput] = useState("");
 	const [piManaged, setPiManaged] = useState<boolean | null>(null);
+	const [attachments, setAttachments] = useState<Attachment[]>([]);
+	const [pickerOpen, setPickerOpen] = useState(false);
+	const [support, setSupport] = useState<AttachmentSupport>(
+		NO_ATTACHMENT_SUPPORT,
+	);
 	const [promptMode, setPromptMode] =
 		useState<PromptMode>(DEFAULT_PROMPT_MODE);
 	const [piThinking, setPiThinkingState] = useState<PiThinking>(() =>
@@ -941,6 +962,7 @@ export function ChatApp(): React.ReactElement {
 			// Template steps are recorded to make the application, so they
 			// always build; only a message typed beside the selector follows it.
 			mode: PromptMode = DEFAULT_PROMPT_MODE,
+			content: PromptContent[] = [{ type: "text", text: prompt }],
 		): Promise<NotebookRunResult> => {
 			const sessionId = sessionRef.current;
 			// WHY (trustant/trustant#315): these refusals used to be silent, so a
@@ -1011,7 +1033,7 @@ export function ChatApp(): React.ReactElement {
 			try {
 				const stopReason = await transport.sendPrompt(
 					sessionId,
-					[{ type: "text", text: prompt }],
+					content,
 					mode,
 				);
 				// A cancelled turn resolves normally, so stop()'s recorded intent
@@ -1073,11 +1095,82 @@ export function ChatApp(): React.ReactElement {
 	const modesAvailable = ready && agentId === "pi" && piManaged === true;
 	const activeMode = modesAvailable ? promptMode : DEFAULT_PROMPT_MODE;
 
+	// Attachments are for building. They stay while another mode is selected.
+	const canAttach = modesAvailable && promptMode === "build";
+	const currentModel = configOptions.find(
+		(o) =>
+			o.type === "select" && (o.category === "model" || o.id === "model"),
+	);
+	const vision =
+		currentModel?.type === "select" &&
+		support.imageModels.includes(currentModel.currentValue);
+
+	const refreshSupport = useCallback(() => {
+		transport
+			.attachmentSupport()
+			.then(setSupport)
+			.catch(() => setSupport(NO_ATTACHMENT_SUPPORT));
+	}, []);
+	// The model catalog and the token change in Configure, so ask again when
+	// a session starts and whenever the picker opens.
+	useEffect(() => {
+		if (canAttach) refreshSupport();
+	}, [canAttach, refreshSupport]);
+
+	const attach = useCallback((attachment: Omit<Attachment, "id">) => {
+		setAttachments((prev) =>
+			prev.length < MAX_ATTACHMENTS
+				? [...prev, { ...attachment, id: nextId("attachment") }]
+				: prev,
+		);
+	}, []);
+
+	const attachFiles = async (files: File[]) => {
+		if (files.length === 0) return;
+		if (!vision) {
+			setError(
+				"The selected model does not accept images. Choose another model, or tick Images for it in Configure if it does.",
+			);
+			return;
+		}
+		const room = MAX_ATTACHMENTS - attachments.length;
+		if (files.length > room) {
+			setError(`A message can have ${MAX_ATTACHMENTS} attachments.`);
+		}
+		for (const file of files.slice(0, room)) {
+			const problem = imageProblem(file);
+			if (problem) {
+				setError(problem);
+				continue;
+			}
+			try {
+				const image = await readImage(file);
+				attach({ kind: "image", name: image.name, images: [image] });
+			} catch (e) {
+				setError(String((e as Error).message ?? e));
+			}
+		}
+	};
+
 	const send = useCallback(async () => {
 		const submission = classifyComposerSubmission(input);
 		const text = submission.display;
 		const sessionId = sessionRef.current;
 		if (!text || !sessionId || running) return;
+		const attached =
+			canAttach && submission.kind === "agent" ? attachments : [];
+		if (!vision && attached.some((a) => a.kind === "image")) {
+			setError(
+				"The selected model does not accept images. Remove them or choose another model.",
+			);
+			return;
+		}
+		const content = promptWithAttachments(
+			submission.kind === "agent" ? submission.prompt : text,
+			attached,
+			vision,
+		);
+		if (attached.length > 0) setAttachments([]);
 		setInput("");
 		resetPromptHistory();
 		if (notebook) {
@@ -1101,12 +1194,23 @@ export function ChatApp(): React.ReactElement {
 						}
 					: state,
 			);
-			await executeNotebookNode(inputNode.id, text, false, activeMode);
+			await executeNotebookNode(
+				inputNode.id,
+				text,
+				false,
+				activeMode,
+				content,
+			);
 			return;
 		}
 		setTurns((prev) => [
 			...prev,
-			{ kind: "user", id: `u-${prev.length}`, text },
+			{
+				kind: "user",
+				id: `u-${prev.length}`,
+				text,
+				...(attached.length > 0 ? { attachments: attached } : {}),
+			},
 		]);
 		setRunning(true);
 		chatPromptInFlightRef.current = true;
@@ -1140,7 +1244,7 @@ export function ChatApp(): React.ReactElement {
 			} else {
 				await transport.sendPrompt(
 					sessionId,
-					[{ type: "text", text: submission.prompt }],
+					content,
 					activeMode,
 				);
 			}
@@ -1177,6 +1281,9 @@ export function ChatApp(): React.ReactElement {
 		notebook,
 		executeNotebookNode,
 		activeMode,
+		attachments,
+		canAttach,
+		vision,
 	]);
 
 	const navigateComposerHistory = useCallback(
@@ -2576,7 +2683,33 @@ export function ChatApp(): React.ReactElement {
 				</div>
 			)}
 
-			<footer className="composer">
+			{pickerOpen && canAttach && (
+				<AttachmentPicker
+					transport={transport}
+					vision={vision}
+					figma={support.figma}
+					onFiles={(files) => void attachFiles(files)}
+					onAttach={attach}
+					onClose={() => setPickerOpen(false)}
+				/>
+			)}
+			{canAttach && attachments.length > 0 && (
+				<AttachmentChips
+					attachments={attachments}
+					onRemove={(id) =>
+						setAttachments((prev) => prev.filter((a) => a.id !== id))
+					}
+				/>
+			)}
+			<footer
+				className="composer"
+				onDragOver={(e) => canAttach && e.preventDefault()}
+				onDrop={(e) => {
+					if (!canAttach || e.dataTransfer.files.length === 0) return;
+					e.preventDefault();
+					void attachFiles([...e.dataTransfer.files]);
+				}}
+			>
 				{modesAvailable && (
 					<HeaderSelect
 						className="mode-select"
@@ -2588,6 +2721,23 @@ export function ChatApp(): React.ReactElement {
 						options={PROMPT_MODE_OPTIONS}
 					/>
 				)}
+				{canAttach && (
+					<button
+						type="button"
+						className="attach"
+						title="Attach images, a Figma link or a prototype"
+						aria-label="Attach images, a Figma link or a prototype"
+						disabled={
+							busy || running || attachments.length >= MAX_ATTACHMENTS
+						}
+						onClick={() => {
+							refreshSupport();
+							setPickerOpen(true);
+						}}
+					>
+						+
+					</button>
+				)}
 				<textarea
 					ref={textareaRef}
 					rows={1}
@@ -2597,6 +2747,12 @@ export function ChatApp(): React.ReactElement {
 					}
 					disabled={!ready || running || notebookBusy}
 					onChange={(e) => handleComposerChange(e.target.value)}
+					onPaste={(e) => {
+						const files = [...e.clipboardData.files];
+						if (!canAttach || files.length === 0) return;
+						e.preventDefault();
+						void attachFiles(files);
+					}}
 					onKeyDown={(e) => {
 						if (navigateComposerHistory(e)) return;
 						if (e.key === "Enter" && !e.shiftKey) {
@@ -2637,6 +2793,39 @@ function formatElapsed(seconds: number): string {
 	return minutes > 0
 		? `${minutes}:${String(remainder).padStart(2, "0")}`
 		: `${remainder}s`;
+}
+
+function AttachmentChips({
+	attachments,
+	onRemove,
+}: {
+	attachments: Attachment[];
+	onRemove?: (id: string) => void;
+}): React.ReactElement {
+	return (
+		<ul className="attachments" aria-label="Attachments">
+			{attachments.map((attachment) => (
+				<li key={attachment.id} title={attachment.name}>
+					{attachment.images[0] && (
+						<img
+							alt=""
+							src={`data:${attachment.images[0].mimeType};base64,${attachment.images[0].data}`}
+						/>
+					)}
+					<span>{attachment.name}</span>
+					{onRemove && (
+						<button
+							type="button"
+							aria-label={`Remove ${attachment.name}`}
+							onClick={() => onRemove(attachment.id)}
+						>
+							×
+						</button>
+					)}
+				</li>
+			))}
+		</ul>
+	);
 }
 
 // ---- turn rendering -------------------------------------------------------
@@ -2738,6 +2927,9 @@ function TurnView({
 		return (
 			<div className="turn user">
 				<div className="bubble">{turn.text}</div>
+				{turn.attachments && (
+					<AttachmentChips attachments={turn.attachments} />
+				)}
 				<div className="turn-actions">
 					<CopyAction text={turn.text} />
 					{onPin && (
@@ -2745,7 +2937,11 @@ function TurnView({
 						// message, not a primary control.
 						<button
 							className="copy-action"
-							title={pinLabel}
+							title={
+								turn.attachments
+									? `${pinLabel} (the text only, without attachments)`
+									: pinLabel
+							}
 							onClick={onPin}
 						>
 							{pinLabel}

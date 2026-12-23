@@ -110,11 +110,23 @@ function send(res: ServerResponse, status: number, body: unknown): void {
 	res.end(json);
 }
 
+/** Ten 5 MB images in base64, and room for the text. */
+const MAX_BODY_BYTES = 80 * 1024 * 1024;
+
 function readBody(req: IncomingMessage): Promise<unknown> {
 	return new Promise((resolve, reject) => {
 		const chunks: Buffer[] = [];
-		req.on("data", (c: Buffer) => chunks.push(c));
+		let size = 0;
+		req.on("data", (c: Buffer) => {
+			size += c.length;
+			// Read to the end but not kept, so the browser gets the answer.
+			if (size > MAX_BODY_BYTES) chunks.length = 0;
+			else chunks.push(c);
+		});
 		req.on("end", () => {
+			if (size > MAX_BODY_BYTES) {
+				return reject(new Error("Bad request: the message is too large"));
+			}
 			const raw = Buffer.concat(chunks).toString("utf8");
 			if (!raw) return resolve({});
 			try {

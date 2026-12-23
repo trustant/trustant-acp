@@ -513,6 +513,97 @@ body {
 .composer .mode-select .header-select-button[aria-expanded="true"] {
 	border-color: var(--accent);
 }
+.composer button.attach {
+	flex: 0 0 auto;
+	width: var(--composer-row);
+	padding: 0;
+	border: 1px solid var(--border);
+	background: var(--bg);
+	color: var(--text);
+}
+/* The mode picker leaves less room: one line, cut, instead of a taller box. */
+.composer textarea::placeholder {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.attachments {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.4rem;
+	margin: 0;
+	padding: 0.5rem 0.9rem 0;
+	list-style: none;
+}
+.turn .attachments {
+	justify-content: flex-end;
+	padding: 0.3rem 0 0;
+}
+.attachments li {
+	display: flex;
+	align-items: center;
+	gap: 0.4rem;
+	max-width: 14rem;
+	padding: 0.2rem 0.5rem 0.2rem 0.2rem;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg-alt);
+	font-size: 0.8rem;
+}
+.attachments img {
+	width: 2rem;
+	height: 2rem;
+	border-radius: 5px;
+	object-fit: cover;
+}
+.attachments span {
+	overflow: hidden;
+	padding-left: 0.3rem;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.attachments button {
+	padding: 0 0.2rem;
+	border: none;
+	background: none;
+	color: var(--muted);
+	font-size: 1rem;
+	cursor: pointer;
+}
+.attachment-picker h3 {
+	margin: 0 0 0.3rem;
+	font-size: 0.9rem;
+}
+.attachment-picker section {
+	padding: 0.4rem 0;
+}
+.attachment-link {
+	display: flex;
+	gap: 0.5rem;
+}
+.attachment-link input {
+	flex: 1;
+	min-width: 0;
+	font: inherit;
+	padding: 0.45rem 0.6rem;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg-alt);
+	color: var(--text);
+}
+.attachment-link button {
+	font: inherit;
+	padding: 0.4rem 0.9rem;
+	border: none;
+	border-radius: 8px;
+	background: var(--accent);
+	color: var(--accent-text);
+	cursor: pointer;
+}
+.attachment-link button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
 .composer button.stop {
 	background: var(--danger);
 	min-width: 6.5rem;

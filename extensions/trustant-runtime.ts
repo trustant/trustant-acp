@@ -668,6 +668,20 @@ export function managedSecretAccessBlockReason(
 	) {
 		return "Trustant blocked a search of application env files. Only the user may read or change .env values through the Trustant configuration interface.";
 	}
+	if (
+		(toolName === "grep" || toolName === "find" || toolName === "ls") &&
+		typeof input.path === "string" &&
+		!pathIsWithin(workspace, resolve(workspace, input.path))
+	) {
+		return "Trustant blocked a search outside the workbench. Search only the application.";
+	}
+	if (
+		(toolName === "bash" || toolName === "shell") &&
+		typeof input.command === "string" &&
+		/\.trustant\/secrets\b/.test(input.command)
+	) {
+		return "Trustant blocked shell access to host credentials.";
+	}
 	const invocation = managedMcpInvocation(toolName, input, knownServers);
 	if (
 		invocation?.mode === "call" &&

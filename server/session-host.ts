@@ -40,6 +40,7 @@ import { mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { redactSensitiveValue } from "./redaction";
+import { figmaToken } from "./figma";
 import {
 	AgentStderrLog,
 	diagnostic,
@@ -206,7 +207,7 @@ export class SessionHost {
 		);
 		this.redactionSecrets.set(
 			agentId,
-			agentConfig.redactionSecrets ?? [],
+			[...(agentConfig.redactionSecrets ?? []), figmaToken()].filter(Boolean),
 		);
 
 		// One agent process serves every browser: a second tab, a reload or an
