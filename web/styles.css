@@ -570,6 +570,58 @@ body {
 	font-size: 1rem;
 	cursor: pointer;
 }
+.design-card {
+	max-height: 45vh;
+	padding: 0.6rem 0.9rem;
+	overflow-y: auto;
+	border-top: 1px solid var(--border);
+	background: var(--bg-alt);
+	font-size: 0.85rem;
+}
+.design-card-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0.6rem;
+}
+.design-card-head span {
+	flex: 1;
+	color: var(--muted);
+}
+.design-card ol {
+	margin: 0.5rem 0;
+	padding-left: 1.3rem;
+}
+.design-card li {
+	margin: 0.25rem 0;
+}
+.design-card p {
+	margin: 0.4rem 0 0;
+	color: var(--muted);
+}
+.design-card a,
+.design-card button {
+	padding: 0;
+	border: none;
+	background: none;
+	color: var(--accent-ink);
+	font: inherit;
+	text-decoration: underline;
+	cursor: pointer;
+}
+.design-card-head button {
+	color: var(--muted);
+	font-size: 1rem;
+	text-decoration: none;
+}
+.design-card code {
+	padding: 0.1rem 0.4rem;
+	border: 1px solid var(--border);
+	border-radius: 4px;
+	font-size: 1rem;
+	letter-spacing: 0.08em;
+	user-select: all;
+}
 .attachment-picker h3 {
 	margin: 0 0 0.3rem;
 	font-size: 0.9rem;

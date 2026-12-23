@@ -154,6 +154,13 @@ Single JSON file, loaded at server start, hot-reloadable via the settings API. S
   user `!` command directly in the active session cwd. The server derives cwd
   from live session state; the browser cannot supply or override it.
 - `GET /api/directory` (current default cwd), `POST /api/directory` (change default cwd) — see §10e.
+- `POST /api/session/prompt` takes an optional `mode` (`plan`, `design`,
+  `build`; missing means `build`, unknown is refused) and image blocks. A prompt
+  with another mode is refused while one is open. Request bodies are capped at
+  80 MB.
+- `POST /api/attachments/support` (is a Figma token configured),
+  `/api/figma/import` (`{link, nodeId?}` to an outline and pictures, or the frames to
+  choose from), `/api/designs/list`, `/api/designs/read`.
 - `POST /permission/:id` (approve/reject)
 - `GET/PUT /config`
 - `GET/DELETE /sessions/history/:id`, `POST /export`
@@ -1195,6 +1202,21 @@ or developer-machine path.
 - Scrolling upward preserves the reader's position across subsequent text,
   reasoning, tool, permission, and notebook updates.
 - Returning near the bottom re-enables output following automatically.
+
+## Modes, attachments and prototypes (trustant/trustant#343)
+
+- The Plan / Design / Build selector is the first control of the composer, for
+  managed Pi only. The choice is kept per project directory in the browser.
+  Template steps always run in Build.
+- In Build, `+`, paste and drop attach up to 10 items: PNG, JPEG, WebP or GIF
+  (5 MB each, only for a model with image input), a Figma link, a prototype of
+  the app, or the file the Figma plugin saved. A template step keeps text only.
+- `server/figma.ts` calls only `api.figma.com`; the token comes from
+  `TRUSTANT_FIGMA_TOKEN_FILE`, is not passed to the agent, and is redacted.
+- After Design saves a prototype, a card above the composer gives the steps to
+  draw it. It asks the framing Trustant page for the plugin and the connection
+  code with `{type: "trustant-figma", action: "plugin" | "code"}`; the answer is
+  `{type: "trustant-figma-code", code | error}`, accepted from the parent only.
 
 ## Header actions
 

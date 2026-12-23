@@ -22,7 +22,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { DesignSummary } from "../server/designs";
 import type { FigmaFrame } from "../server/figma";
-import { IMAGE_TYPES, type Attachment } from "./attachments";
+import { IMAGE_TYPES, readFigmaResult, type Attachment } from "./attachments";
 import type { AcpTransport } from "./transport";
 
 interface AttachmentPickerProps {
@@ -232,6 +232,21 @@ export function AttachmentPicker({
 								: "Loading…"}
 						</p>
 					)}
+					<label className="modal-desc">
+						Or a file saved by the Figma plugin:{" "}
+						<input
+							type="file"
+							accept=".json,application/json"
+							disabled={busy}
+							onChange={(e) => {
+								const file = e.target.files?.[0];
+								e.target.value = "";
+								if (file) {
+									void run(async () => readFigmaResult(await file.text()));
+								}
+							}}
+						/>
+					</label>
 				</section>
 				<div className="modal-actions">
 					<button className="secondary" onClick={onClose}>

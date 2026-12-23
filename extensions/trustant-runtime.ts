@@ -22,7 +22,16 @@
  * typed `_meta.trustant.piLaunch` contract. It deliberately has no dependency
  * on trustant-acp source files so the packaged VM/pod artifact is complete.
  */
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -155,7 +164,7 @@ interface TrustantExtensionApi {
 		parameters: unknown;
 		execute(
 			toolCallId: string,
-			params: { lines?: number },
+			params: { lines?: number; [name: string]: unknown },
 		): Promise<{
 			content: Array<{ type: "text"; text: string }>;
 			details: unknown;
@@ -1468,12 +1477,336 @@ const READ_ONLY_TOOLS = [
 	"mcp",
 ];
 const PLAN_DIRECTORY = "plans";
+const DESIGN_TOOL = "trustant_design_save";
+
+const DESIGN_ID = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const DESIGN_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const MAX_DESIGN_SCREENS = 9;
+const MAX_DESIGN_NODES = 1500;
+const MAX_DESIGN_DEPTH = 16;
+const MAX_DESIGN_BYTES = 1024 * 1024;
+
+/** The design.json format, as told to the model. Checked by designProblem(). */
+const DESIGN_FORMAT = [
+	"  A screen is {id, name, width, height, fill?, layout?, children}. ids are kebab-case; width and height are pixels, e.g. 1440x900 or 390x844.",
+	"  A node has type, name? and:",
+	"    frame: a box with children. text: text, fontSize?, fontWeight? (400, 500, 600 or 700), color?, textAlign? (left, center, right). rect and ellipse: shapes. svg: svg, one self-contained <svg> element for an icon or a simple illustration.",
+	'    every node: width?, height? (pixels, or "fill" or "hug" inside a layout), x?, y? (pixels in the parent, only when the parent has no layout), opacity? (0 to 1), linkTo? (the id of the screen a click opens).',
+	"    frame, rect, ellipse: fill?, stroke?, strokeWidth?. frame, rect: radius?. Colours are #rrggbb or #rrggbbaa.",
+	'    layout? on a screen or frame: {direction: "row" or "column", gap?, padding? (a number, or [top, right, bottom, left]), align? (start, center, end), justify? (start, center, end, between)}.',
+	`  Prefer layouts to x and y. Use real texts, not placeholders. At most ${MAX_DESIGN_SCREENS} screens and ${MAX_DESIGN_NODES} nodes. The font is Inter; photos are not available, use a filled rect.`,
+];
+
+type DesignRecord = Record<string, unknown>;
+
+const NODE_FIELDS: Record<string, string[]> = {
+	frame: ["fill", "stroke", "strokeWidth", "radius", "layout", "children"],
+	rect: ["fill", "stroke", "strokeWidth", "radius"],
+	ellipse: ["fill", "stroke", "strokeWidth"],
+	text: ["text", "fontSize", "fontWeight", "color", "textAlign"],
+	svg: ["svg"],
+};
+const COMMON_FIELDS = [
+	"type",
+	"name",
+	"x",
+	"y",
+	"width",
+	"height",
+	"opacity",
+	"linkTo",
+];
+
+/** The first problem in a prototype, naming its field, or undefined. */
+export function designProblem(design: DesignRecord): string | undefined {
+	const record = (value: unknown): value is DesignRecord =>
+		value !== null && typeof value === "object" && !Array.isArray(value);
+	const number = (value: unknown, min: number, max: number) =>
+		typeof value === "number" && value >= min && value <= max;
+	const label = (value: unknown) =>
+		typeof value === "string" && value.trim() !== "" && value.length <= 100;
+	const id = (value: unknown) =>
+		typeof value === "string" && DESIGN_ID.test(value);
+
+	if (!id(design.id)) return "id must be kebab-case, at most 64 characters";
+	if (!label(design.name)) return "name must be a text of at most 100 characters";
+	const screens = design.screens;
+	if (!Array.isArray(screens) || screens.length === 0) {
+		return "screens must be a list with at least one screen";
+	}
+	if (screens.length > MAX_DESIGN_SCREENS) {
+		return `screens: at most ${MAX_DESIGN_SCREENS}`;
+	}
+	const ids = screens.map((screen) => (record(screen) ? screen.id : undefined));
+	let nodes = 0;
+
+	const layoutProblem = (layout: unknown, at: string): string | undefined => {
+		if (layout === undefined) return undefined;
+		if (!record(layout)) return `${at} must be an object`;
+		for (const key of Object.keys(layout)) {
+			if (!["direction", "gap", "padding", "align", "justify"].includes(key)) {
+				return `${at}.${key} is not a known field`;
+			}
+		}
+		if (layout.direction !== "row" && layout.direction !== "column") {
+			return `${at}.direction must be row or column`;
+		}
+		if (layout.gap !== undefined && !number(layout.gap, 0, 2000)) {
+			return `${at}.gap must be a number from 0`;
+		}
+		const padding = layout.padding;
+		if (
+			padding !== undefined &&
+			!number(padding, 0, 2000) &&
+			!(
+				Array.isArray(padding) &&
+				padding.length === 4 &&
+				padding.every((side) => number(side, 0, 2000))
+			)
+		) {
+			return `${at}.padding must be a number or [top, right, bottom, left]`;
+		}
+		if (
+			layout.align !== undefined &&
+			!["start", "center", "end"].includes(String(layout.align))
+		) {
+			return `${at}.align must be start, center or end`;
+		}
+		if (
+			layout.justify !== undefined &&
+			!["start", "center", "end", "between"].includes(String(layout.justify))
+		) {
+			return `${at}.justify must be start, center, end or between`;
+		}
+		return undefined;
+	};
+
+	const colorProblem = (
+		value: DesignRecord,
+		at: string,
+	): string | undefined => {
+		for (const key of ["fill", "stroke", "color"]) {
+			if (
+				value[key] !== undefined &&
+				!(typeof value[key] === "string" && DESIGN_COLOR.test(value[key]))
+			) {
+				return `${at}.${key} must be a colour like #1a2b3c`;
+			}
+		}
+		return undefined;
+	};
+
+	const childrenProblem = (
+		children: unknown,
+		at: string,
+		inLayout: boolean,
+		depth: number,
+	): string | undefined => {
+		if (children === undefined) return undefined;
+		if (!Array.isArray(children)) return `${at} must be a list`;
+		if (depth > MAX_DESIGN_DEPTH) {
+			return `${at}: at most ${MAX_DESIGN_DEPTH} levels`;
+		}
+		for (const [index, child] of children.entries()) {
+			const problem = nodeProblem(child, `${at}[${index}]`, inLayout, depth);
+			if (problem) return problem;
+		}
+		return undefined;
+	};
+
+	const nodeProblem = (
+		node: unknown,
+		at: string,
+		inLayout: boolean,
+		depth: number,
+	): string | undefined => {
+		nodes += 1;
+		if (nodes > MAX_DESIGN_NODES) {
+			return `the prototype has more than ${MAX_DESIGN_NODES} nodes`;
+		}
+		if (!record(node)) return `${at} must be an object`;
+		const fields = Object.hasOwn(NODE_FIELDS, String(node.type))
+			? NODE_FIELDS[String(node.type)]
+			: undefined;
+		if (!fields) {
+			return `${at}.type must be one of ${Object.keys(NODE_FIELDS).join(", ")}`;
+		}
+		for (const key of Object.keys(node)) {
+			if (!fields.includes(key) && !COMMON_FIELDS.includes(key)) {
+				return `${at}.${key} is not a field of ${String(node.type)}`;
+			}
+		}
+		if (node.name !== undefined && !label(node.name)) {
+			return `${at}.name must be a text of at most 100 characters`;
+		}
+		for (const key of ["width", "height"]) {
+			const size = node[key];
+			if (size === undefined) continue;
+			if (size === "fill" || size === "hug") {
+				if (size === "fill" && !inLayout) {
+					return `${at}.${key} can be fill only when the parent has a layout`;
+				}
+				if (size === "hug" && node.type !== "text" && !node.layout) {
+					return `${at}.${key} can be hug only for a text or a frame with a layout`;
+				}
+			} else if (!number(size, 1, 20000)) {
+				return `${at}.${key} must be a number from 1, fill or hug`;
+			}
+		}
+		if (node.type !== "text" && node.type !== "svg" && !node.layout) {
+			for (const key of ["width", "height"]) {
+				if (node[key] === undefined) return `${at}.${key} is required`;
+			}
+		}
+		for (const key of ["x", "y"]) {
+			if (node[key] !== undefined && !number(node[key], -20000, 20000)) {
+				return `${at}.${key} must be a number`;
+			}
+		}
+		for (const [key, max] of [
+			["radius", 2000],
+			["strokeWidth", 200],
+			["opacity", 1],
+		] as const) {
+			if (node[key] !== undefined && !number(node[key], 0, max)) {
+				return `${at}.${key} must be a number from 0 to ${max}`;
+			}
+		}
+		if (node.linkTo !== undefined && !ids.includes(node.linkTo)) {
+			return `${at}.linkTo must be the id of a screen`;
+		}
+		if (node.type === "text") {
+			if (typeof node.text !== "string" || node.text.length > 5000) {
+				return `${at}.text must be a text of at most 5000 characters`;
+			}
+			if (node.fontSize !== undefined && !number(node.fontSize, 1, 500)) {
+				return `${at}.fontSize must be a number from 1 to 500`;
+			}
+			if (
+				node.fontWeight !== undefined &&
+				![400, 500, 600, 700].includes(node.fontWeight as number)
+			) {
+				return `${at}.fontWeight must be 400, 500, 600 or 700`;
+			}
+			if (
+				node.textAlign !== undefined &&
+				!["left", "center", "right"].includes(String(node.textAlign))
+			) {
+				return `${at}.textAlign must be left, center or right`;
+			}
+		}
+		if (
+			node.type === "svg" &&
+			(typeof node.svg !== "string" ||
+				node.svg.length > 20000 ||
+				!/^\s*<svg[\s>][\s\S]*<\/svg>\s*$/i.test(node.svg) ||
+				/<(?:script|foreignObject|image|use|style|!)|href\s*=|\son\w+\s*=|url\(\s*["']?(?!#)/i.test(
+					node.svg,
+				))
+		) {
+			return `${at}.svg must be one <svg> element of at most 20000 characters, without scripts, styles, images or references`;
+		}
+		return (
+			colorProblem(node, at) ??
+			layoutProblem(node.layout, `${at}.layout`) ??
+			childrenProblem(
+				node.children,
+				`${at}.children`,
+				node.layout !== undefined,
+				depth + 1,
+			)
+		);
+	};
+
+	for (const [index, screen] of screens.entries()) {
+		const at = `screens[${index}]`;
+		if (!record(screen)) return `${at} must be an object`;
+		for (const key of Object.keys(screen)) {
+			if (
+				!["id", "name", "width", "height", "fill", "layout", "children"].includes(
+					key,
+				)
+			) {
+				return `${at}.${key} is not a field of a screen`;
+			}
+		}
+		if (!id(screen.id)) return `${at}.id must be kebab-case`;
+		if (ids.indexOf(screen.id) !== index) return `${at}.id is used twice`;
+		if (!label(screen.name)) return `${at}.name is required`;
+		for (const key of ["width", "height"]) {
+			if (!number(screen[key], 100, 10000)) {
+				return `${at}.${key} must be a number from 100 to 10000`;
+			}
+		}
+		const problem =
+			colorProblem(screen, at) ??
+			layoutProblem(screen.layout, `${at}.layout`) ??
+			childrenProblem(
+				screen.children,
+				`${at}.children`,
+				screen.layout !== undefined,
+				1,
+			);
+		if (problem) return problem;
+	}
+	return undefined;
+}
+
+/** Validate a prototype and save it in design/<id>/design.json. */
+export function saveDesign(
+	workspace: string,
+	input: DesignRecord,
+	now = new Date(),
+): { path: string; revision: number } {
+	const problem = designProblem(input);
+	if (problem) throw new Error(`The prototype was not saved: ${problem}.`);
+	const id = String(input.id);
+	const root = realpathSync(workspace);
+	const directory = join(root, "design", id);
+	const path = join(directory, "design.json");
+	// A linked folder could lead the file elsewhere.
+	if (canonicalTarget(path) !== path) {
+		throw new Error(
+			`The prototype was not saved: design/${id} contains a symbolic link.`,
+		);
+	}
+	let revision = 1;
+	try {
+		const previous = JSON.parse(readFileSync(path, "utf8")) as {
+			revision?: unknown;
+		};
+		revision = (Number(previous.revision) || 0) + 1;
+	} catch {
+		// New, or not readable: start again from 1.
+	}
+	const json = `${JSON.stringify(
+		{
+			version: 1,
+			id,
+			name: input.name,
+			revision,
+			updatedAt: now.toISOString(),
+			screens: input.screens,
+		},
+		null,
+		1,
+	)}\n`;
+	if (Buffer.byteLength(json) > MAX_DESIGN_BYTES) {
+		throw new Error("The prototype was not saved: it is larger than 1 MB.");
+	}
+	mkdirSync(directory, { recursive: true });
+	writeFileSync(`${path}.tmp`, json);
+	renameSync(`${path}.tmp`, path);
+	return { path: `design/${id}/design.json`, revision };
+}
 
 /** Tools declared to the model in a mode; undefined is an unreadable mode. */
 function restrictedModeTools(mode: TrustantPromptMode | undefined): string[] {
 	return mode === "plan"
 		? [...READ_ONLY_TOOLS, "write", "edit"]
-		: READ_ONLY_TOOLS;
+		: mode === "design"
+			? [...READ_ONLY_TOOLS, DESIGN_TOOL]
+			: READ_ONLY_TOOLS;
 }
 
 /**
@@ -1533,7 +1866,11 @@ export function managedModeBlockReason(
 	workingDirectory = workspace,
 	knownServers: string[] = [],
 ): string | undefined {
-	if (mode === "build") return undefined;
+	if (mode === "build") {
+		return toolName === DESIGN_TOOL
+			? "Trustant blocked saving a prototype: tell the user to select Design beside the message box."
+			: undefined;
+	}
 	const name =
 		mode === "plan" ? "Plan" : mode === "design" ? "Design" : "read-only";
 	const change =
@@ -1569,7 +1906,10 @@ export function trustantModeSystemPrompt(
 				]
 			: mode === "design"
 				? [
-						"  The user selected Design. Do not change the application: only reading is available.",
+						"  The user selected Design. Make a prototype of the screens; do not change the application.",
+						`  Read the application and ${PLAN_DIRECTORY}/*.md when they help, design every screen the request needs, and call ${DESIGN_TOOL} once with all of them. When it reports a problem, correct that field and call it again. To change a prototype, read design/<id>/design.json and save it whole with the same id.`,
+						...DESIGN_FORMAT,
+						"  Finish with one or two sentences on the screens. Trustant then shows the user how to draw the prototype in Figma: do not explain Figma, and do not say that it is already there.",
 					]
 				: mode === "build"
 					? [
@@ -1596,6 +1936,8 @@ export function modeToolSelection(
 	buildTools: string[] | undefined,
 ): { tools: string[]; buildTools: string[] | undefined } {
 	if (mode === "build") {
+		// Pi activates every registered tool; this one belongs to Design.
+		active = active.filter((name) => name !== DESIGN_TOOL);
 		if (!buildTools) return { tools: active, buildTools: undefined };
 		const added = active.filter((name) => !READ_ONLY_TOOLS.includes(name));
 		return {
@@ -1605,7 +1947,7 @@ export function modeToolSelection(
 	}
 	return {
 		tools: restrictedModeTools(mode),
-		buildTools: buildTools ?? active,
+		buildTools: buildTools ?? active.filter((name) => name !== DESIGN_TOOL),
 	};
 }
 
@@ -1768,6 +2110,47 @@ export default function trustantRuntimeExtension(
 		},
 	});
 
+	pi.registerTool({
+		name: DESIGN_TOOL,
+		label: "Save prototype",
+		description:
+			"Save the prototype made in Design mode, all screens together. The format is in the Design mode instructions.",
+		parameters: {
+			type: "object",
+			properties: {
+				id: {
+					type: "string",
+					description: "Short kebab-case name; the same id replaces it",
+				},
+				name: { type: "string", description: "Name shown to the user" },
+				screens: {
+					type: "array",
+					items: { type: "object", additionalProperties: true },
+				},
+			},
+			required: ["id", "name", "screens"],
+			additionalProperties: false,
+		},
+		async execute(_toolCallId, params) {
+			if (turnMode !== "design") {
+				throw new Error("Prototypes are saved only in Design mode.");
+			}
+			const saved = saveDesign(
+				loadTrustantRuntimeManifest().workspace,
+				params,
+			);
+			return {
+				content: [
+					{
+						type: "text",
+						text: `Saved ${saved.path}, revision ${saved.revision}.`,
+					},
+				],
+				details: saved,
+			};
+		},
+	});
+
 	pi.on("before_provider_request", (event) =>
 		applyTrustantThinking(event.payload, readTrustantThinking()),
 	);
@@ -1779,13 +2162,10 @@ export default function trustantRuntimeExtension(
 		semanticCircuit.resetForUserTurn();
 		pendingAttempts.clear();
 		turnMode = readTrustantPromptMode();
-		if (turnMode !== "build" || buildTools) {
-			const selection = modeToolSelection(
-				turnMode,
-				pi.getActiveTools(),
-				buildTools,
-			);
-			buildTools = selection.buildTools;
+		const active = pi.getActiveTools();
+		const selection = modeToolSelection(turnMode, active, buildTools);
+		buildTools = selection.buildTools;
+		if (selection.tools.join() !== active.join()) {
 			pi.setActiveTools(selection.tools);
 		}
 		return {

@@ -126,3 +126,46 @@ export async function readImage(file: File): Promise<AttachedImage> {
 		data: await base64(blob),
 	};
 }
+
+/**
+ * The file the Figma plugin saves when it cannot reach Trustant: the design and
+ * its pictures. Its content is only shown to the agent, never written.
+ */
+export function readFigmaResult(text: string): Omit<Attachment, "id"> {
+	const bad = () =>
+		new Error("This is not a file saved by the Trustant Figma plugin.");
+	let file: {
+		format?: unknown;
+		version?: unknown;
+		design?: { id?: unknown; name?: unknown };
+		screens?: { name?: unknown; png?: unknown }[];
+	};
+	try {
+		file = JSON.parse(text) as typeof file;
+	} catch {
+		throw bad();
+	}
+	if (
+		file?.format !== "trustant-figma-result" ||
+		file.version !== 1 ||
+		!file.design ||
+		!Array.isArray(file.screens) ||
+		file.screens.some(
+			(screen) =>
+				typeof screen?.png !== "string" || !screen.png.startsWith("iVBORw0KGgo"),
+		)
+	) {
+		throw bad();
+	}
+	const name = String(file.design.name ?? "Prototype").slice(0, 100);
+	return {
+		kind: "prototype",
+		name,
+		design: { source: "Figma plugin", text: JSON.stringify(file.design) },
+		images: file.screens.slice(0, MAX_ATTACHMENTS).map((screen) => ({
+			name: String(screen.name ?? name),
+			mimeType: "image/png",
+			data: String(screen.png),
+		})),
+	};
+}

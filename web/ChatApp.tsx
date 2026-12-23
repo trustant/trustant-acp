@@ -49,6 +49,8 @@ import {
 	navigatePromptHistory,
 } from "./prompt-history";
 import { AttachmentPicker } from "./AttachmentPicker";
+import { DesignCard } from "./DesignCard";
+import type { DesignSummary } from "../server/designs";
 import {
 	imageProblem,
 	MAX_ATTACHMENTS,
@@ -263,6 +265,7 @@ export function ChatApp(): React.ReactElement {
 	const [piManaged, setPiManaged] = useState<boolean | null>(null);
 	const [attachments, setAttachments] = useState<Attachment[]>([]);
 	const [pickerOpen, setPickerOpen] = useState(false);
+	const [savedDesign, setSavedDesign] = useState<DesignSummary | null>(null);
 	const [support, setSupport] = useState<AttachmentSupport>(
 		NO_ATTACHMENT_SUPPORT,
 	);
@@ -421,7 +424,7 @@ export function ChatApp(): React.ReactElement {
 	useEffect(() => {
 		const el = scrollRef.current;
 		if (el && followOutputRef.current) el.scrollTop = el.scrollHeight;
-	}, [turns, permission, notebook]);
+	}, [turns, permission, notebook, savedDesign, running]);
 
 	// WHY: provider silence is normal during long reasoning. A local elapsed
 	// clock proves the request is still active without inventing a completion
@@ -1165,6 +1168,20 @@ export function ChatApp(): React.ReactElement {
 			);
 			return;
 		}
+		const designsBefore =
+			activeMode === "design" && submission.kind === "agent"
+				? transport.listDesigns().catch(() => null)
+				: null;
+		// Show the prototype this message saved, if any.
+		const showSavedDesign = async () => {
+			const before = await designsBefore;
+			if (!before) return;
+			const [latest] = await transport.listDesigns().catch(() => []);
+			const known = before.find((d) => d.id === latest?.id);
+			if (latest && known?.revision !== latest.revision) {
+				setSavedDesign(latest);
+			}
+		};
 		const content = promptWithAttachments(
 			submission.kind === "agent" ? submission.prompt : text,
 			attached,
@@ -1201,6 +1218,7 @@ export function ChatApp(): React.ReactElement {
 				activeMode,
 				content,
 			);
+			await showSavedDesign();
 			return;
 		}
 		setTurns((prev) => [
@@ -1264,6 +1282,7 @@ export function ChatApp(): React.ReactElement {
 			}
 		} finally {
 			chatPromptInFlightRef.current = false;
+			void showSavedDesign();
 			setRunning(false);
 			setShellRunning(false);
 			setStopping(false);
@@ -2683,6 +2702,15 @@ export function ChatApp(): React.ReactElement {
 				</div>
 			)}
 
+			{savedDesign && !running && !notebookPanelOpen && (
+				<DesignCard
+					key={`${savedDesign.id}-${savedDesign.revision}`}
+					design={savedDesign}
+					transport={transport}
+					onChange={setSavedDesign}
+					onClose={() => setSavedDesign(null)}
+				/>
+			)}
 			{pickerOpen && canAttach && (
 				<AttachmentPicker
 					transport={transport}
