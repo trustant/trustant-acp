@@ -169,23 +169,19 @@ describe("prototypes", () => {
 	save(join(app, "design"), "future", { version: 2 });
 	save(outside, "linked");
 	symlinkSync(join(outside, "linked"), join(app, "design", "linked"));
-	writeFileSync(join(app, "design", "old", "home.png"), PNG);
-	writeFileSync(join(app, "design", "old", "result.json"), '{"revision":2}');
-	writeFileSync(join(app, "design", "new", "home.png"), PNG);
-	writeFileSync(join(app, "design", "new", "result.json"), '{"revision":1}');
 
 	it("lists valid ones, the last saved first", () => {
-		expect(listDesigns(app).map((d) => [d.id, d.drawn])).toEqual([["new", false], ["old", true]]);
+		expect(listDesigns(app).map((d) => d.id)).toEqual(["new", "old"]);
 		expect(listDesigns(outside)).toEqual([]);
 	});
 
-	it("reads pictures of the current revision only", () => {
-		expect(readDesign(app, "old").images).toEqual([{ name: "Home", data: PNG.toString("base64") }]);
-		expect(readDesign(app, "new").images).toEqual([]);
+	it("reads a page, but not through links or other paths", () => {
+		expect(readDesign(app, "old").id).toBe("old");
 		for (const id of ["linked", "../design/old", "", "future"]) {
-			expect(() => readDesign(app, id)).toThrow(/no such prototype/);
+			expect(() => readDesign(app, id)).toThrow(/no such page/);
 		}
 	});
+
 });
 
 describe("attachments in a prompt", () => {

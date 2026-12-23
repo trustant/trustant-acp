@@ -593,18 +593,6 @@ body {
 	gap: 1rem;
 	margin-top: 0.4rem;
 }
-.design-card ol {
-	margin: 0.5rem 0;
-	padding-left: 1.3rem;
-}
-.design-card li {
-	margin: 0.25rem 0;
-}
-.design-card p {
-	margin: 0.4rem 0 0;
-	color: var(--muted);
-}
-.design-card a,
 .design-card button {
 	padding: 0;
 	border: none;
@@ -619,13 +607,30 @@ body {
 	font-size: 1rem;
 	text-decoration: none;
 }
-.design-card code {
-	padding: 0.1rem 0.4rem;
+.design-page {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.4rem 0.9rem;
+	margin: 0 0 0.6rem;
+	padding: 0.4rem 0.7rem 0.6rem;
 	border: 1px solid var(--border);
-	border-radius: 4px;
-	font-size: 1rem;
-	letter-spacing: 0.08em;
-	user-select: all;
+	border-radius: 8px;
+	font-size: 0.85rem;
+}
+.design-page button {
+	margin-left: auto;
+	padding: 0.35rem 0.8rem;
+	border: none;
+	border-radius: 6px;
+	background: var(--accent);
+	color: var(--accent-text);
+	font: inherit;
+	cursor: pointer;
+}
+.design-page button:disabled {
+	opacity: 0.5;
+	cursor: default;
 }
 .attachment-picker h3 {
 	margin: 0 0 0.3rem;

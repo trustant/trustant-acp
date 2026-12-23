@@ -1203,23 +1203,22 @@ or developer-machine path.
   reasoning, tool, permission, and notebook updates.
 - Returning near the bottom re-enables output following automatically.
 
-## Modes, attachments and prototypes (trustant/trustant#343)
+## Modes, attachments and designs (trustant/trustant#343)
 
 - The Plan / Design / Build selector is the first control of the composer, for
   managed Pi only. The choice is kept per project directory in the browser.
   Template steps always run in Build.
 - In Build, `+`, paste and drop attach up to 10 items: PNG, JPEG, WebP or GIF
-  (5 MB each, only for a model with image input), a Figma link, a prototype of
-  the app, or the file the Figma plugin saved. A template step keeps text only.
+  (5 MB each, only for a model with image input), a Figma link, or designs of
+  the app, chosen page by page. A template step keeps text only.
 - `server/figma.ts` calls only `api.figma.com`; the token comes from
   `TRUSTANT_FIGMA_TOKEN_FILE`, is not passed to the agent, and is redacted.
-- After Design saves a prototype, a card above the composer offers **Add to
-  context** (attaches it and selects Build) and gives the steps to draw it. Once
-  the plugin reports the link, it is added to the conversation. Links in
-  assistant messages open in a new tab.
-- The card asks the framing Trustant page for the plugin and the connection
-  code with `{type: "trustant-figma", action: "plugin" | "code"}`; the answer is
-  `{type: "trustant-figma-code", code | error}`, accepted from the parent only.
+- After Design saves, a card above the composer offers **View designs**, which
+  sends `{type: "trustant-open-designs", page}` to the framing Trustant page, and
+  **Add to context**, which attaches the page and selects Build.
+- `{type: "trustant-use-designs", selection: [{page, designs}]}`, accepted from
+  the parent only, attaches those designs and selects Build. Links in assistant
+  messages open in a new tab.
 
 ## Header actions
 

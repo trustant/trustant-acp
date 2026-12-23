@@ -16,7 +16,7 @@
  */
 
 /**
- * Prototypes saved by Design mode in the application, design/<id>/
+ * Pages of designs saved by Design mode in the application, design/<id>/
  * (trustant/trustant#343). The folder is application content, which a pulled
  * repository can fill with anything: names are checked, links are not followed.
  */
@@ -26,23 +26,16 @@ import { join } from "node:path";
 export interface DesignSummary {
 	id: string;
 	name: string;
-	screens: string[];
+	screens: { id: string; name: string }[];
 	revision: number;
 	updatedAt: string;
-	drawn: boolean;
-	/** The drawing in Figma, when the plugin could tell its file. */
-	url?: string;
 }
 export interface DesignContent extends DesignSummary {
 	json: string;
-	images: { name: string; data: string }[];
 }
 
 const ID = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
-const FIGMA_URL =
-	/^https:\/\/www\.figma\.com\/design\/[A-Za-z0-9]+(?:\?node-id=[\w%-]+)?$/;
-const MAX_IMAGES = 9;
 
 function readRegular(path: string): Buffer | undefined {
 	let fd: number | undefined;
@@ -88,25 +81,21 @@ function summary(dir: string, id: string): DesignSummary | undefined {
 	const design = readObject(join(dir, "design.json"));
 	if (design?.version !== 1 || !Array.isArray(design.screens)) return undefined;
 	const revision = Number(design.revision) || 1;
-	const result = readObject(join(dir, "result.json"));
-	// A picture of an older revision would show the agent the wrong thing.
-	const drawn = result?.revision === revision;
-	const url = drawn ? String(result?.url ?? "") : "";
 	return {
 		id,
 		name: String(design.name ?? id),
 		screens: (design.screens as { id?: unknown; name?: unknown }[]).map(
-			(screen) => String(screen?.name ?? screen?.id ?? ""),
+			(screen) => ({
+				id: String(screen?.id ?? ""),
+				name: String(screen?.name ?? screen?.id ?? ""),
+			}),
 		),
 		revision,
 		updatedAt: String(design.updatedAt ?? ""),
-		drawn,
-		// The file may come from a pulled repository.
-		...(FIGMA_URL.test(url) ? { url } : {}),
 	};
 }
 
-/** The prototypes of the application, the last saved first. */
+/** The pages of the application, the last saved first. */
 export function listDesigns(projectDir: string): DesignSummary[] {
 	let names: string[];
 	try {
@@ -126,22 +115,7 @@ export function listDesigns(projectDir: string): DesignSummary[] {
 export function readDesign(projectDir: string, id: string): DesignContent {
 	const dir = designDirectory(projectDir, id);
 	const found = dir && summary(dir, id);
-	if (!dir || !found) throw new Error("Bad request: no such prototype");
+	if (!dir || !found) throw new Error("Bad request: no such page of designs");
 	const design = readObject(join(dir, "design.json")) ?? {};
-	const images: DesignContent["images"] = [];
-	if (found.drawn) {
-		for (const screen of (design.screens as { id?: unknown; name?: unknown }[]).slice(0, MAX_IMAGES)) {
-			const screenId = String(screen?.id ?? "");
-			const png = ID.test(screenId)
-				? readRegular(join(dir, `${screenId}.png`))
-				: undefined;
-			if (png) {
-				images.push({
-					name: String(screen.name ?? screenId),
-					data: png.toString("base64"),
-				});
-			}
-		}
-	}
-	return { ...found, json: JSON.stringify(design), images };
+	return { ...found, json: JSON.stringify(design) };
 }

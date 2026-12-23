@@ -55,7 +55,10 @@ import {
 	imageProblem,
 	MAX_ATTACHMENTS,
 	promptWithAttachments,
-	prototypeAttachment,
+	designAttachment,
+	designSelection,
+	type DesignSelection,
+	withAttachment,
 	readImage,
 	type Attachment,
 } from "./attachments";
@@ -121,8 +124,6 @@ import {
 	classifySendError,
 	type ProviderNotice,
 } from "./provider-error";
-
-const DESIGN_POLL_MS = 3_000;
 
 /** The chat is framed by Trustant: a link must not replace it. */
 function ExternalLink({
@@ -1140,9 +1141,7 @@ export function ChatApp(): React.ReactElement {
 
 	const attach = useCallback((attachment: Omit<Attachment, "id">) => {
 		setAttachments((prev) =>
-			prev.length < MAX_ATTACHMENTS
-				? [...prev, { ...attachment, id: nextId("attachment") }]
-				: prev,
+			withAttachment(prev, { ...attachment, id: nextId("attachment") }),
 		);
 	}, []);
 
@@ -1173,50 +1172,33 @@ export function ChatApp(): React.ReactElement {
 		}
 	};
 
-	// The plugin reports to Trustant, not to this page. Look until the drawing
-	// has its link, then leave the link in the conversation.
-	useEffect(() => {
-		if (!savedDesign || savedDesign.url) return;
-		const timer = window.setInterval(() => {
-			transport
-				.listDesigns()
-				.then((found) => {
-					const now = found.find((d) => d.id === savedDesign.id);
-					if (
-						!now ||
-						(now.drawn === savedDesign.drawn &&
-							now.revision === savedDesign.revision &&
-							now.url === savedDesign.url)
-					) {
-						return;
-					}
-					setSavedDesign(now);
-					if (!now.url) return;
-					const name = now.name.replace(/[\\`*_[\]<>]/g, "");
-					setTurns((prev) => [
-						...prev,
-						{
-							kind: "assistant",
-							id: nextId("design"),
-							text: `**${name}** is drawn in Figma: [open it](${now.url})`,
-							thoughts: "",
-						},
-					]);
-				})
-				.catch(() => {});
-		}, DESIGN_POLL_MS);
-		return () => window.clearInterval(timer);
-	}, [savedDesign]);
-
-	const addDesignToContext = async (id: string) => {
-		if (attachments.length >= MAX_ATTACHMENTS) {
-			throw new Error(`A message can have ${MAX_ATTACHMENTS} attachments.`);
+	/** Attach designs and get ready to build them. */
+	const addDesigns = async (selection: DesignSelection[]) => {
+		if (!modesAvailable) {
+			throw new Error("Designs can be built with the Pi agent only.");
 		}
-		attach(await prototypeAttachment(transport, id));
-		// Prototypes are for building.
+		for (const entry of selection) {
+			attach(await designAttachment(transport, entry));
+		}
 		choosePromptMode("build");
+		setInput((prev) => prev || "Implement the attached designs.");
 		setSavedDesign(null);
 	};
+	const addDesignsRef = useRef(addDesigns);
+	addDesignsRef.current = addDesigns;
+	// The Designs tab is in the Trustant page around this one.
+	useEffect(() => {
+		const onMessage = (event: MessageEvent) => {
+			if (window.parent === window || event.source !== window.parent) return;
+			const selection = designSelection(event.data);
+			if (!selection) return;
+			addDesignsRef
+				.current(selection)
+				.catch((e) => setError(String((e as Error).message ?? e)));
+		};
+		window.addEventListener("message", onMessage);
+		return () => window.removeEventListener("message", onMessage);
+	}, []);
 
 	const send = useCallback(async () => {
 		const submission = classifyComposerSubmission(input);
@@ -2769,8 +2751,7 @@ export function ChatApp(): React.ReactElement {
 				<DesignCard
 					key={`${savedDesign.id}-${savedDesign.revision}`}
 					design={savedDesign}
-					transport={transport}
-					onAddToContext={() => addDesignToContext(savedDesign.id)}
+					onAddToContext={() => addDesigns([{ page: savedDesign.id }])}
 					onClose={() => setSavedDesign(null)}
 				/>
 			)}

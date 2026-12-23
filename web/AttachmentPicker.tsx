@@ -16,7 +16,7 @@
  */
 
 /**
- * Chooses what a Build message carries: images, a Figma link, or a prototype
+ * Chooses what a Build message carries: images, a Figma link, or designs
  * made in Design mode (trustant/trustant#343).
  */
 import React, { useEffect, useRef, useState } from "react";
@@ -24,8 +24,7 @@ import type { DesignSummary } from "../server/designs";
 import type { FigmaFrame } from "../server/figma";
 import {
 	IMAGE_TYPES,
-	prototypeAttachment,
-	readFigmaResult,
+	designAttachment,
 	type Attachment,
 } from "./attachments";
 import type { AcpTransport } from "./transport";
@@ -50,6 +49,7 @@ export function AttachmentPicker({
 	const [link, setLink] = useState("");
 	const [frames, setFrames] = useState<FigmaFrame[] | null>(null);
 	const [designs, setDesigns] = useState<DesignSummary[] | null>(null);
+	const [chosen, setChosen] = useState<Record<string, string[]>>({});
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const openRef = useRef(true);
@@ -108,8 +108,13 @@ export function AttachmentPicker({
 			};
 		});
 
-	const attachDesign = (id: string) =>
-		run(() => prototypeAttachment(transport, id));
+	const attachDesign = (design: DesignSummary) =>
+		run(() =>
+			designAttachment(transport, {
+				page: design.id,
+				designs: chosen[design.id] ?? [],
+			}),
+		);
 
 	return (
 		<div className="modal-backdrop" onClick={onClose}>
@@ -201,52 +206,61 @@ export function AttachmentPicker({
 					)}
 				</section>
 				<section>
-					<h3>Prototypes</h3>
+					<h3>Designs</h3>
 					{designs?.length ? (
-						<div className="session-list">
-							{designs.map((design) => (
-								<React.Fragment key={design.id}>
+						designs.map((page) => {
+							const picked = chosen[page.id] ?? [];
+							const pick = (ids: string[]) =>
+								setChosen((prev) => ({ ...prev, [page.id]: ids }));
+							return (
+								<fieldset key={page.id} className="design-page" disabled={busy}>
+									<legend>
+										<label>
+											<input
+												type="checkbox"
+												checked={picked.length === page.screens.length}
+												onChange={(e) =>
+													pick(
+														e.target.checked
+															? page.screens.map((s) => s.id)
+															: [],
+													)
+												}
+											/>{" "}
+											{page.name}
+										</label>
+									</legend>
+									{page.screens.map((screen) => (
+										<label key={screen.id}>
+											<input
+												type="checkbox"
+												checked={picked.includes(screen.id)}
+												onChange={(e) =>
+													pick(
+														e.target.checked
+															? [...picked, screen.id]
+															: picked.filter((id) => id !== screen.id),
+													)
+												}
+											/>{" "}
+											{screen.name}
+										</label>
+									))}
 									<button
-										className="session-resume"
-										disabled={busy}
-										onClick={() => void attachDesign(design.id)}
+										type="button"
+										disabled={busy || picked.length === 0}
+										onClick={() => void attachDesign(page)}
 									>
-										<span>{design.name}</span>
-										<small>
-											{design.screens.join(", ")}
-											{design.drawn ? "" : " (not drawn in Figma yet)"}
-										</small>
+										Attach
 									</button>
-									{design.url && (
-										<a href={design.url} target="_blank" rel="noreferrer">
-											Open {design.name} in Figma
-										</a>
-									)}
-								</React.Fragment>
-							))}
-						</div>
+								</fieldset>
+							);
+						})
 					) : (
 						<p className="modal-desc">
-							{designs
-								? "No prototypes yet. Select Design to make one."
-								: "Loading…"}
+							{designs ? "No designs yet. Select Design to make some." : "Loading…"}
 						</p>
 					)}
-					<label className="modal-desc">
-						Or a file saved by the Figma plugin:{" "}
-						<input
-							type="file"
-							accept=".json,application/json"
-							disabled={busy}
-							onChange={(e) => {
-								const file = e.target.files?.[0];
-								e.target.value = "";
-								if (file) {
-									void run(async () => readFigmaResult(await file.text()));
-								}
-							}}
-						/>
-					</label>
 				</section>
 				<div className="modal-actions">
 					<button className="secondary" onClick={onClose}>

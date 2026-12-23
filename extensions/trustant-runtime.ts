@@ -26,7 +26,6 @@ import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
-	readdirSync,
 	readFileSync,
 	realpathSync,
 	renameSync,
@@ -121,6 +120,14 @@ interface ExtensionContext {
 	cwd: string;
 	abort(): void;
 	ui: { notify(message: string, type?: "info" | "warning" | "error"): void };
+	model?: PiModel;
+}
+
+interface PiModel {
+	id: string;
+	provider: string;
+	baseUrl?: string;
+	reasoning?: boolean;
 }
 
 interface AgentEndEvent {
@@ -1775,9 +1782,18 @@ export function designProblem(design: DesignRecord): string | undefined {
 function readScreen(value: unknown, index: number): unknown {
 	let screen = value;
 	if (typeof screen === "string") {
+		const text = screen;
 		try {
-			screen = JSON.parse(screen);
+			screen = JSON.parse(text);
 		} catch (error) {
+			// Often only closing brackets too many, which change nothing.
+			const end = Number(
+				/after JSON at position (\d+)/.exec((error as Error).message)?.[1] ??
+					Number.NaN,
+			);
+			if (/^[\]}\s]+$/.test(text.slice(end || text.length))) {
+				return readScreen(JSON.parse(text.slice(0, end)), index);
+			}
 			throw new Error(
 				`The prototype was not saved: screens[${index}] is a text and not valid JSON (${(error as Error).message}). Send it as an object.`,
 			);
@@ -1786,8 +1802,52 @@ function readScreen(value: unknown, index: number): unknown {
 	if (!screen || typeof screen !== "object" || Array.isArray(screen)) {
 		return screen;
 	}
-	const { type, ...rest } = screen as DesignRecord;
-	return type === "frame" || type === "screen" ? rest : screen;
+	const { type, ...rest } = tidyNode(screen as DesignRecord);
+	return type === undefined || type === "frame" || type === "screen"
+		? rest
+		: { type, ...rest };
+}
+
+/**
+ * Put a field given one level off where it belongs: a gap beside the layout, a
+ * radius inside it. WHY: models do this often, the meaning is clear, and each
+ * refusal costs a whole new screen.
+ */
+function tidyNode(node: DesignRecord): DesignRecord {
+	const next = { ...node };
+	const box =
+		next.type === undefined || next.type === "frame" || next.type === "screen";
+	const given = next.layout;
+	if (
+		box &&
+		(given === undefined ||
+			(given !== null && typeof given === "object" && !Array.isArray(given)))
+	) {
+		const layout = { ...(given as DesignRecord | undefined) };
+		for (const key of LAYOUT_FIELDS) {
+			if (!Object.hasOwn(next, key)) continue;
+			layout[key] ??= next[key];
+			delete next[key];
+		}
+		for (const key of ["fill", "stroke", "strokeWidth", "radius"]) {
+			if (!Object.hasOwn(layout, key)) continue;
+			next[key] ??= layout[key];
+			delete layout[key];
+		}
+		if (given !== undefined || Object.keys(layout).length > 0) {
+			next.layout = layout;
+		}
+	}
+	// An ellipse is always round.
+	if (next.type === "ellipse") delete next.radius;
+	if (Array.isArray(next.children)) {
+		next.children = next.children.map((child: unknown) =>
+			child && typeof child === "object" && !Array.isArray(child)
+				? tidyNode(child as DesignRecord)
+				: child,
+		);
+	}
+	return next;
 }
 
 /** Ids that linkTo names and no screen has. */
@@ -1818,36 +1878,9 @@ function writeDesign(path: string, design: DesignRecord): void {
 }
 
 /**
- * The turn is over: its prototypes are complete, and the Figma plugin may draw
- * them. Also called when a turn starts, for one that was killed.
- */
-export function finishDesigns(workspace: string): void {
-	const root = join(realpathSync(workspace), "design");
-	let ids: string[];
-	try {
-		ids = readdirSync(root);
-	} catch {
-		return;
-	}
-	for (const id of ids) {
-		const path = join(root, id, "design.json");
-		if (!DESIGN_ID.test(id) || canonicalTarget(path) !== path) continue;
-		try {
-			const design = JSON.parse(readFileSync(path, "utf8")) as DesignRecord;
-			if (design.draft !== true) continue;
-			delete design.draft;
-			writeDesign(path, design);
-		} catch {
-			// Not a prototype that can be read: nothing to finish.
-		}
-	}
-}
-
-/**
  * Add screens to design/<id>/design.json, replacing those with the same id.
  * WHY one at a time: a whole prototype can exceed the model's output limit, and
- * then all of it is lost. All saves of one turn are one revision, a draft until
- * finishDesigns().
+ * then all of it is lost.
  */
 export function saveDesign(
 	workspace: string,
@@ -1856,7 +1889,7 @@ export function saveDesign(
 ): { path: string; revision: number; screens: string[]; missing: string[] } {
 	const { removeScreens, ...given } = input;
 	if (Array.isArray(given.screens)) {
-		given.screens = given.screens.map(readScreen);
+		given.screens = given.screens.map(readScreen).flat();
 	}
 	const problem = designProblem(given);
 	if (problem) throw new Error(`The prototype was not saved: ${problem}.`);
@@ -1877,8 +1910,7 @@ export function saveDesign(
 	} catch {
 		// New, or not readable: start again from 1.
 	}
-	const revision =
-		(Number(previous.revision) || 0) + (previous.draft === true ? 0 : 1);
+	const revision = (Number(previous.revision) || 0) + 1;
 	const removed = Array.isArray(removeScreens) ? removeScreens : [];
 	const screens = (
 		Array.isArray(previous.screens) ? (previous.screens as DesignRecord[]) : []
@@ -1899,7 +1931,6 @@ export function saveDesign(
 		id,
 		name: given.name,
 		revision,
-		draft: true,
 		updatedAt: now.toISOString(),
 		screens,
 	});
@@ -2017,12 +2048,12 @@ export function trustantModeSystemPrompt(
 				]
 			: mode === "design"
 				? [
-						"  The user selected Design. Make a prototype of the screens; do not change the application.",
+						"  The user selected Design. Make a prototype of the screens, also when they say Figma; do not change the application.",
 						`  Read the application and ${PLAN_DIRECTORY}/*.md when they help, and choose the style and the list of screens in a few sentences: two to four screens, unless the user asks for more.`,
 						`  Then call ${DESIGN_TOOL} for the first screen right away, and again for each other screen, one screen per call, all with the same id. Never write or measure a screen in your reasoning or in the reply first: the call is the draft, it can be saved again, and long drafts hit the output limit and are lost. Layouts do the measuring. Keep a screen to about 20 to 40 nodes, with short svg icons.`,
-						"  When the tool reports a problem, correct that field and call it again. To change a prototype, read design/<id>/design.json and save only the screens that change; removeScreens drops screens.",
+						"  When the tool reports a problem, correct that field and call it again. Use one id for the designs that belong together; for a separate set, use a new id, which makes a new page in the Designs tab. To change a prototype, read design/<id>/design.json and save only the screens that change; removeScreens drops screens.",
 						...DESIGN_FORMAT,
-						"  Finish with one or two sentences on the screens. The Trustant plugin draws the prototype in the user's Figma after your answer, and the chat shows how and the link: do not explain that.",
+						"  Finish with one or two sentences on the screens. The user sees them in the Designs tab, after Code.",
 					]
 				: mode === "build"
 					? [
@@ -2035,7 +2066,7 @@ export function trustantModeSystemPrompt(
 		`<trustant_mode name="${mode ?? "unknown"}" priority="mandatory">`,
 		"  This applies to the current message and replaces the mode of earlier ones.",
 		...lines,
-		"  Prototypes made in Design are in design/<id>/design.json. The Trustant plugin draws them in Figma, when it is open there, and saves the link as url in design/<id>/result.json. When the user asks where a prototype is, give that link; without it, say that it is drawn as soon as the plugin is open and connected in Figma.",
+		"  Designs made in Design are saved in design/<id>/design.json, one file for each page of designs, and the user sees them in the Designs tab, after Code. When they ask where a design is, name that tab. Designs are not made in Figma.",
 		"</trustant_mode>",
 	].join("\n");
 }
@@ -2101,6 +2132,38 @@ export function readTrustantThinking(
 }
 
 /**
+ * Whether the model is known to think. Trustant does not mark Ollama models as
+ * reasoning for Pi, so ask Ollama itself.
+ */
+export async function modelThinks(
+	model: PiModel | undefined,
+	ask: typeof fetch = fetch,
+): Promise<boolean> {
+	if (!model) return false;
+	if (model.reasoning) return true;
+	if (model.provider !== "ollama" || !model.baseUrl) return false;
+	try {
+		const response = await ask(
+			`${model.baseUrl.replace(/\/v1\/?$/, "")}/api/show`,
+			{
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ model: model.id }),
+				signal: AbortSignal.timeout(3000),
+			},
+		);
+		if (!response.ok) return false;
+		const shown = (await response.json()) as { capabilities?: unknown };
+		return (
+			Array.isArray(shown.capabilities) &&
+			shown.capabilities.includes("thinking")
+		);
+	} catch {
+		return false;
+	}
+}
+
+/**
  * Apply the Thinking value to an OpenAI chat-completions payload.
  *
  * WHY: Pi talks the OpenAI API to every provider, where only the standard
@@ -2147,6 +2210,7 @@ export default function trustantRuntimeExtension(
 	let repeatedStreamAborted = false;
 	// Fixed when a turn starts, so nothing can change it while tools run.
 	let turnMode: TrustantPromptMode | undefined = DEFAULT_TRUSTANT_PROMPT_MODE;
+	let designThinksLess = false;
 	let buildTools: string[] | undefined;
 	let designSaved = false;
 
@@ -2278,9 +2342,13 @@ export default function trustantRuntimeExtension(
 		},
 	});
 
-	pi.on("before_provider_request", (event) =>
-		applyTrustantThinking(event.payload, readTrustantThinking()),
-	);
+	pi.on("before_provider_request", (event) => {
+		const thinking = readTrustantThinking();
+		return applyTrustantThinking(
+			event.payload,
+			designThinksLess && thinking === "true" ? "low" : thinking,
+		);
+	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
 		const current = loadTrustantRuntimeManifest(ctx.cwd);
@@ -2289,8 +2357,13 @@ export default function trustantRuntimeExtension(
 		semanticCircuit.resetForUserTurn();
 		pendingAttempts.clear();
 		turnMode = readTrustantPromptMode();
+		// WHY: by default models draft whole screens while thinking, and reach
+		// their output limit before saving one. A chosen level is respected.
+		designThinksLess =
+			turnMode === "design" &&
+			readTrustantThinking() === "true" &&
+			(await modelThinks(ctx.model));
 		designSaved = false;
-		finishDesigns(current.workspace);
 		const active = pi.getActiveTools();
 		const selection = modeToolSelection(turnMode, active, buildTools);
 		buildTools = selection.buildTools;
@@ -2304,12 +2377,11 @@ export default function trustantRuntimeExtension(
 
 	pi.on("agent_end", (event, ctx) => {
 		if (turnMode !== "design") return;
-		finishDesigns(manifest.workspace);
 		const last = event.messages.filter((m) => m.role === "assistant").pop();
 		// WHY: ACP has no such stop reason here, so the chat would just go quiet.
 		if (last?.stopReason === "length") {
 			ctx.ui.notify(
-				`\n\nThe model reached its output limit before finishing. ${designSaved ? "The screens saved so far are kept." : "No screen was saved, so there is nothing to draw in Figma yet."} Send "continue", or choose another model.`,
+				`\n\nThe model reached its output limit before finishing. ${designSaved ? "The screens saved so far are kept." : "No screen was saved."} Send "continue", or choose another model.`,
 				"warning",
 			);
 		}
