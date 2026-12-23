@@ -95,6 +95,8 @@ export interface SessionResponse {
 export interface PromptRequest {
 	sessionId: string;
 	content: PromptContent[];
+	/** plan, design or build (the default); only managed Pi applies it. */
+	mode?: string;
 }
 
 /**

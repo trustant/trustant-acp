@@ -34,6 +34,7 @@ import type {
 } from "../src/types/session";
 import type { PromptContent, ChatMessage } from "../src/types/chat";
 import type { WsEvent } from "../server/protocol";
+import type { PromptMode } from "./session-config";
 import type {
 	NotebookDocumentResponse,
 	NotebookIndexEntry,
@@ -166,10 +167,11 @@ export class AcpTransport {
 	async sendPrompt(
 		sessionId: string,
 		content: PromptContent[],
+		mode: PromptMode = "build",
 	): Promise<string> {
 		const res = await this.call<{ stopReason?: unknown }>(
 			"/api/session/prompt",
-			{ sessionId, content },
+			{ sessionId, content, mode },
 		);
 		return typeof res.stopReason === "string" ? res.stopReason : "end_turn";
 	}

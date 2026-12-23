@@ -38,7 +38,7 @@ import { buildRuntime, buildAgentConfig } from "./acp-host";
 import type { WsEvent } from "./protocol";
 import { mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { redactSensitiveValue } from "./redaction";
 import {
 	AgentStderrLog,
@@ -47,7 +47,11 @@ import {
 	type DiagnosticFields,
 } from "./diagnostics";
 import {
+	DEFAULT_TRUSTANT_PROMPT_MODE,
+	isTrustantPromptMode,
+	TRUSTANT_PROMPT_MODES,
 	TRUSTANT_THINKING_VALUES,
+	type TrustantPromptMode,
 	type TrustantThinking,
 } from "../extensions/trustant-runtime";
 
@@ -68,6 +72,8 @@ export class SessionHost {
 	private projectDirOverride?: string;
 	/** Per-process file carrying the toolbar Thinking value to the Pi extension. */
 	private thinkFile?: string;
+	/** Mode of the last prompt; the extension reads it from a file beside thinkFile. */
+	private promptMode: TrustantPromptMode = DEFAULT_TRUSTANT_PROMPT_MODE;
 
 	constructor(
 		private config: StandaloneConfig,
@@ -196,6 +202,7 @@ export class SessionHost {
 			agent,
 			workingDir,
 			this.piThinkingFile(),
+			this.promptModeFile(),
 		);
 		this.redactionSecrets.set(
 			agentId,
@@ -254,6 +261,35 @@ export class SessionHost {
 		writeFileSync(`${file}.tmp`, JSON.stringify({ think: value }));
 		renameSync(`${file}.tmp`, file);
 		return value as TrustantThinking;
+	}
+
+	private promptModeFile(): string {
+		return join(dirname(this.piThinkingFile()), "prompt-mode.json");
+	}
+
+	/**
+	 * Store the mode of the prompt about to be sent; the managed Pi extension
+	 * reads it when the turn starts. An open prompt keeps its own mode: Pi would
+	 * queue this one, and changing the file could apply it to the wrong turn.
+	 */
+	setPromptMode(value: unknown, promptOpen: boolean): TrustantPromptMode {
+		const mode = value ?? DEFAULT_TRUSTANT_PROMPT_MODE;
+		if (!isTrustantPromptMode(mode)) {
+			throw new Error(
+				`Bad request: mode must be one of ${TRUSTANT_PROMPT_MODES.join(", ")}`,
+			);
+		}
+		if (promptOpen) {
+			if (mode === this.promptMode) return mode;
+			throw new Error(
+				`Bad request: wait for the current answer, or stop it, before sending a message in ${mode} mode`,
+			);
+		}
+		const file = this.promptModeFile();
+		writeFileSync(`${file}.tmp`, JSON.stringify({ mode }));
+		renameSync(`${file}.tmp`, file);
+		this.promptMode = mode;
+		return mode;
 	}
 
 	/** Redact host-known MCP credentials before REST output is persisted. */

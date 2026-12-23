@@ -57,8 +57,13 @@ import {
 	writeThinkingPreference,
 	isPiThinking,
 	PI_THINKING_VALUES,
+	DEFAULT_PROMPT_MODE,
+	isPromptMode,
+	readPromptMode,
+	writePromptMode,
 	type ManagedReasoningEffort,
 	type PiThinking,
+	type PromptMode,
 } from "./session-config";
 import type {
 	NotebookIndexEntry,
@@ -171,6 +176,12 @@ function browserPreferenceStorage(): Storage | null {
 	}
 }
 
+const PROMPT_MODE_OPTIONS: { value: PromptMode; label: string }[] = [
+	{ value: "plan", label: "Plan" },
+	{ value: "design", label: "Design" },
+	{ value: "build", label: "Build" },
+];
+
 let localId = 0;
 
 function nextId(prefix: string): string {
@@ -234,6 +245,8 @@ export function ChatApp(): React.ReactElement {
 	);
 	const [input, setInput] = useState("");
 	const [piManaged, setPiManaged] = useState<boolean | null>(null);
+	const [promptMode, setPromptMode] =
+		useState<PromptMode>(DEFAULT_PROMPT_MODE);
 	const [piThinking, setPiThinkingState] = useState<PiThinking>(() =>
 		readThinkingPreference(browserPreferenceStorage()),
 	);
@@ -363,6 +376,9 @@ export function ChatApp(): React.ReactElement {
 			.then((info) => {
 				setAgents(info.agents);
 				setProjectDir(info.projectDir);
+				setPromptMode(
+					readPromptMode(info.projectDir, browserPreferenceStorage()),
+				);
 				setDefaultAgentId(info.defaultAgentId);
 			})
 			.catch((e) => setError(String(e.message ?? e)));
@@ -922,6 +938,9 @@ export function ChatApp(): React.ReactElement {
 			nodeId: string,
 			prompt: string,
 			advance: boolean,
+			// Template steps are recorded to make the application, so they
+			// always build; only a message typed beside the selector follows it.
+			mode: PromptMode = DEFAULT_PROMPT_MODE,
 		): Promise<NotebookRunResult> => {
 			const sessionId = sessionRef.current;
 			// WHY (trustant/trustant#315): these refusals used to be silent, so a
@@ -990,9 +1009,11 @@ export function ChatApp(): React.ReactElement {
 						: state,
 				);
 			try {
-				const stopReason = await transport.sendPrompt(sessionId, [
-					{ type: "text", text: prompt },
-				]);
+				const stopReason = await transport.sendPrompt(
+					sessionId,
+					[{ type: "text", text: prompt }],
+					mode,
+				);
 				// A cancelled turn resolves normally, so stop()'s recorded intent
 				// counts as well as the stop reason. A turn that streamed nothing
 				// did not run (pi refused it, or its updates were lost).
@@ -1048,6 +1069,10 @@ export function ChatApp(): React.ReactElement {
 		[],
 	);
 
+	// Only managed Pi loads the extension that applies the modes.
+	const modesAvailable = ready && agentId === "pi" && piManaged === true;
+	const activeMode = modesAvailable ? promptMode : DEFAULT_PROMPT_MODE;
+
 	const send = useCallback(async () => {
 		const submission = classifyComposerSubmission(input);
 		const text = submission.display;
@@ -1076,7 +1101,7 @@ export function ChatApp(): React.ReactElement {
 						}
 					: state,
 			);
-			await executeNotebookNode(inputNode.id, text, false);
+			await executeNotebookNode(inputNode.id, text, false, activeMode);
 			return;
 		}
 		setTurns((prev) => [
@@ -1113,9 +1138,11 @@ export function ChatApp(): React.ReactElement {
 					},
 				]);
 			} else {
-				await transport.sendPrompt(sessionId, [
-					{ type: "text", text: submission.prompt },
-				]);
+				await transport.sendPrompt(
+					sessionId,
+					[{ type: "text", text: submission.prompt }],
+					activeMode,
+				);
 			}
 		} catch (e) {
 			const message = String((e as Error).message ?? e);
@@ -1143,7 +1170,14 @@ export function ChatApp(): React.ReactElement {
 				timestamp: new Date().toISOString(),
 			});
 		}
-	}, [input, resetPromptHistory, running, notebook, executeNotebookNode]);
+	}, [
+		input,
+		resetPromptHistory,
+		running,
+		notebook,
+		executeNotebookNode,
+		activeMode,
+	]);
 
 	const navigateComposerHistory = useCallback(
 		(e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
@@ -2066,6 +2100,12 @@ export function ChatApp(): React.ReactElement {
 	// its `true` value keeps whatever effort Pi computed from that baseline.
 	const showPiThinking = ready && agentId === "pi" && piManaged === true;
 
+	const choosePromptMode = (value: string) => {
+		if (!isPromptMode(value)) return;
+		setPromptMode(value);
+		writePromptMode(projectDir, value, browserPreferenceStorage());
+	};
+
 	return (
 		<div className="app">
 			<header className="topbar">
@@ -2537,6 +2577,17 @@ export function ChatApp(): React.ReactElement {
 			)}
 
 			<footer className="composer">
+				{modesAvailable && (
+					<HeaderSelect
+						className="mode-select"
+						label="Mode"
+						title="Plan writes the plan, Design makes the prototype, Build makes the application"
+						value={promptMode}
+						disabled={busy || running || runAllActive}
+						onChange={choosePromptMode}
+						options={PROMPT_MODE_OPTIONS}
+					/>
+				)}
 				<textarea
 					ref={textareaRef}
 					rows={1}

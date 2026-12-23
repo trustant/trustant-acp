@@ -88,19 +88,29 @@ export function typeAheadIndex(
 	return -1;
 }
 
-/** Place the menu under its button, inside the viewport. */
+/**
+ * Place the menu under its button, inside the viewport. With more room above
+ * (the composer, at the bottom of the page) it opens upwards.
+ */
 export function placeMenu(
-	button: { left: number; bottom: number },
-	menuWidth: number,
+	button: { left: number; top: number; bottom: number },
+	menu: { width: number; height: number },
 	viewport: { width: number; height: number },
 ): { left: number; top: number; maxHeight: number } {
-	const top = button.bottom + MENU_GAP;
-	const rightmost = viewport.width - menuWidth - MENU_MARGIN;
-	return {
-		left: Math.max(MENU_MARGIN, Math.min(button.left, rightmost)),
-		top,
-		maxHeight: Math.max(0, viewport.height - top - MENU_MARGIN),
-	};
+	const rightmost = viewport.width - menu.width - MENU_MARGIN;
+	const left = Math.max(MENU_MARGIN, Math.min(button.left, rightmost));
+	const below = button.bottom + MENU_GAP;
+	const roomBelow = Math.max(0, viewport.height - below - MENU_MARGIN);
+	const roomAbove = Math.max(0, button.top - MENU_GAP - MENU_MARGIN);
+	if (menu.height > roomBelow && roomAbove > roomBelow) {
+		const height = Math.min(menu.height, roomAbove);
+		return {
+			left,
+			top: button.top - MENU_GAP - height,
+			maxHeight: roomAbove,
+		};
+	}
+	return { left, top: below, maxHeight: roomBelow };
 }
 
 interface HeaderSelectProps {
@@ -179,10 +189,13 @@ export function HeaderSelect({
 		if (!open || !button || !list) return;
 		const rect = button.getBoundingClientRect();
 		list.style.minWidth = `${rect.width}px`;
-		const place = placeMenu(rect, list.offsetWidth, {
-			width: window.innerWidth,
-			height: window.innerHeight,
-		});
+		// Measured at its full height, not at the one set the last time.
+		list.style.maxHeight = "";
+		const place = placeMenu(
+			rect,
+			{ width: list.offsetWidth, height: list.offsetHeight },
+			{ width: window.innerWidth, height: window.innerHeight },
+		);
 		list.style.left = `${place.left}px`;
 		list.style.top = `${place.top}px`;
 		list.style.maxHeight = `${place.maxHeight}px`;

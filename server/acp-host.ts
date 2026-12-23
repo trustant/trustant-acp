@@ -98,6 +98,7 @@ export function buildAgentConfig(
 	agent: ConfigAgent,
 	workingDirectory: string,
 	thinkFile?: string,
+	modeFile?: string,
 ): AgentConfig {
 	const env: Record<string, string> = {};
 	for (const { key, value } of agent.env) {
@@ -149,6 +150,8 @@ export function buildAgentConfig(
 				// Read by the extension before every provider request, so the
 				// toolbar Thinking selector applies without restarting Pi.
 				...(thinkFile ? { TRUSTANT_THINK_FILE: thinkFile } : {}),
+				// Read by the extension at the start of each turn.
+				...(modeFile ? { TRUSTANT_MODE_FILE: modeFile } : {}),
 			};
 		}
 	}

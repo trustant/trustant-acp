@@ -118,6 +118,7 @@ describe("prompt outcome", () => {
 					sendPrompt,
 					hasOpenPrompt: () => open,
 				}),
+				setPromptMode: () => "build",
 				diagnostic,
 			},
 		} as unknown as RouteContext;

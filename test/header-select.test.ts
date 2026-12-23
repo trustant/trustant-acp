@@ -100,9 +100,21 @@ describe("typeAheadIndex", () => {
 
 describe("placeMenu", () => {
 	const viewport = { width: 400, height: 300 };
+	const menu = (width: number, height = 90) => ({ width, height });
+
+	it("opens above a button at the bottom of the page", () => {
+		const button = { left: 10, top: 260, bottom: 290 };
+		expect(placeMenu(button, menu(100), viewport)).toEqual({
+			left: 10,
+			top: 166,
+			maxHeight: 248,
+		});
+		// Longer than the room above: it fills it and scrolls.
+		expect(placeMenu(button, menu(100, 900), viewport).top).toBe(8);
+	});
 
 	it("opens under the button", () => {
-		expect(placeMenu({ left: 50, bottom: 40 }, 200, viewport)).toEqual({
+		expect(placeMenu({ left: 50, top: 10, bottom: 40 }, menu(200), viewport)).toEqual({
 			left: 50,
 			top: 44,
 			maxHeight: 248,
@@ -110,7 +122,7 @@ describe("placeMenu", () => {
 	});
 
 	it("stays inside a narrow panel", () => {
-		expect(placeMenu({ left: 300, bottom: 40 }, 200, viewport).left).toBe(192);
-		expect(placeMenu({ left: 300, bottom: 40 }, 600, viewport).left).toBe(8);
+		expect(placeMenu({ left: 300, top: 10, bottom: 40 }, menu(200), viewport).left).toBe(192);
+		expect(placeMenu({ left: 300, top: 10, bottom: 40 }, menu(600), viewport).left).toBe(8);
 	});
 });

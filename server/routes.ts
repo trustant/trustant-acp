@@ -182,7 +182,8 @@ export const routes = {
 				reason: "another prompt is still being answered",
 			});
 		}
-		ctx.host.diagnostic("prompt_start", { session });
+		const mode = ctx.host.setPromptMode(body.mode, client.hasOpenPrompt());
+		ctx.host.diagnostic("prompt_start", { session, mode });
 		try {
 			const stopReason = await client.sendPrompt(
 				body.sessionId,

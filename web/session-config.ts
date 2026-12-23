@@ -254,3 +254,52 @@ export function writeThinkingPreference(
 		// Same policy as the reasoning preference: only restoration is lost.
 	}
 }
+
+/** Composer modes, in step with TRUSTANT_PROMPT_MODES in the Pi extension. */
+export const PROMPT_MODES = ["plan", "design", "build"] as const;
+export type PromptMode = (typeof PROMPT_MODES)[number];
+export const DEFAULT_PROMPT_MODE: PromptMode = "build";
+const PROMPT_MODE_STORAGE_KEY = "truacp.prompt-mode.v1";
+
+export function isPromptMode(value: unknown): value is PromptMode {
+	return (PROMPT_MODES as readonly unknown[]).includes(value);
+}
+
+function storedPromptModes(
+	storage: ConfigPreferenceStorage | null,
+): Record<string, unknown> {
+	try {
+		const parsed: unknown = JSON.parse(
+			storage?.getItem(PROMPT_MODE_STORAGE_KEY) ?? "{}",
+		);
+		return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+			? (parsed as Record<string, unknown>)
+			: {};
+	} catch {
+		return {};
+	}
+}
+
+/** The mode last chosen for an application, identified by its directory. */
+export function readPromptMode(
+	projectDir: string,
+	storage: ConfigPreferenceStorage | null,
+): PromptMode {
+	const stored = storedPromptModes(storage)[projectDir];
+	return isPromptMode(stored) ? stored : DEFAULT_PROMPT_MODE;
+}
+
+export function writePromptMode(
+	projectDir: string,
+	mode: PromptMode,
+	storage: ConfigPreferenceStorage | null,
+): void {
+	try {
+		storage?.setItem(
+			PROMPT_MODE_STORAGE_KEY,
+			JSON.stringify({ ...storedPromptModes(storage), [projectDir]: mode }),
+		);
+	} catch {
+		// Same policy as the other preferences: only restoration is lost.
+	}
+}

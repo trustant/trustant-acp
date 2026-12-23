@@ -22,7 +22,7 @@
  * typed `_meta.trustant.piLaunch` contract. It deliberately has no dependency
  * on trustant-acp source files so the packaged VM/pod artifact is complete.
  */
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -113,6 +113,8 @@ interface ExtensionContext {
 }
 
 interface TrustantExtensionApi {
+	getActiveTools(): string[];
+	setActiveTools(toolNames: string[]): void;
 	on(
 		event: "before_agent_start",
 		handler: (
@@ -654,6 +656,17 @@ export function managedSecretAccessBlockReason(
 		)
 	) {
 		return "Trustant blocked direct startup of a managed MCP server. Use the host-selected MCP tools so lifecycle, ordering, reconnection, and credential injection remain managed.";
+	}
+	if (
+		(toolName === "grep" || toolName === "find" || toolName === "ls") &&
+		[input.path, input.glob, toolName === "find" ? input.pattern : undefined].some(
+			(value) =>
+				typeof value === "string" &&
+				(/(?:^|[\/{,])\.env(?:$|[.*?[{,}\/])/.test(value) ||
+					isSecretPath(value, workspace, privateMcpConfig)),
+		)
+	) {
+		return "Trustant blocked a search of application env files. Only the user may read or change .env values through the Trustant configuration interface.";
 	}
 	const invocation = managedMcpInvocation(toolName, input, knownServers);
 	if (
@@ -1403,6 +1416,185 @@ function authRedisBindingBlockReason(
 	return "Trustant blocked piecemeal Redis binding for authentication endpoints. Create the complete endpoint set first, then call the discovered OpenServerless auth_setup tool once with all token, protected/session, and logout endpoints.";
 }
 
+/** Composer modes; the server writes one of these to TRUSTANT_MODE_FILE. */
+export const TRUSTANT_PROMPT_MODES = ["plan", "design", "build"] as const;
+export type TrustantPromptMode = (typeof TRUSTANT_PROMPT_MODES)[number];
+export const DEFAULT_TRUSTANT_PROMPT_MODE: TrustantPromptMode = "build";
+
+export function isTrustantPromptMode(
+	value: unknown,
+): value is TrustantPromptMode {
+	return (TRUSTANT_PROMPT_MODES as readonly unknown[]).includes(value);
+}
+
+/**
+ * Read the mode of the prompt being started. No file means Build, which is how
+ * Pi behaves without the selector. A file that cannot be understood returns
+ * undefined, and the turn is then limited to reading: a damaged file must not
+ * give a Plan prompt the right to change the application.
+ */
+export function readTrustantPromptMode(
+	path: string | undefined = process.env.TRUSTANT_MODE_FILE,
+): TrustantPromptMode | undefined {
+	if (!path || !existsSync(path)) return DEFAULT_TRUSTANT_PROMPT_MODE;
+	try {
+		const raw = JSON.parse(readFileSync(path, "utf8")) as { mode?: unknown };
+		return isTrustantPromptMode(raw?.mode) ? raw.mode : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+const READ_ONLY_TOOLS = [
+	"read",
+	"grep",
+	"find",
+	"ls",
+	"trustant_runtime_status",
+	"mcp",
+];
+const PLAN_DIRECTORY = "plans";
+
+/** Tools declared to the model in a mode; undefined is an unreadable mode. */
+function restrictedModeTools(mode: TrustantPromptMode | undefined): string[] {
+	return mode === "plan"
+		? [...READ_ONLY_TOOLS, "write", "edit"]
+		: READ_ONLY_TOOLS;
+}
+
+/**
+ * Resolve symbolic links in the existing part of a path that may not exist yet.
+ * Returns undefined for a dangling link, whose target cannot be checked.
+ */
+function canonicalTarget(path: string): string | undefined {
+	const missing: string[] = [];
+	let current = path;
+	for (;;) {
+		try {
+			return join(realpathSync(current), ...missing);
+		} catch {
+			try {
+				lstatSync(current);
+				return undefined;
+			} catch {
+				// Not there at all: check its parent.
+			}
+			const parent = dirname(current);
+			if (parent === current) return undefined;
+			missing.unshift(basename(current));
+			current = parent;
+		}
+	}
+}
+
+function isPlanFile(
+	path: unknown,
+	workspace: string,
+	workingDirectory: string,
+): boolean {
+	if (typeof path !== "string" || !path.trim()) return false;
+	const target = canonicalTarget(
+		managedTargetPath(path, workspace, workingDirectory),
+	);
+	const root = join(realpathSync(workspace), PLAN_DIRECTORY);
+	return (
+		target !== undefined &&
+		target !== root &&
+		pathIsWithin(root, target) &&
+		target.endsWith(".md")
+	);
+}
+
+/**
+ * Limit a Plan or Design turn (trustant/trustant#343).
+ *
+ * WHY an allowlist: tools come from Pi, its extensions and the MCP adapter, and
+ * one added later must not be able to change the application by default.
+ */
+export function managedModeBlockReason(
+	mode: TrustantPromptMode | undefined,
+	toolName: string,
+	input: Record<string, unknown>,
+	workspace: string,
+	workingDirectory = workspace,
+	knownServers: string[] = [],
+): string | undefined {
+	if (mode === "build") return undefined;
+	const name =
+		mode === "plan" ? "Plan" : mode === "design" ? "Design" : "read-only";
+	const change =
+		"Tell the user to select Build beside the message box when the application should be changed.";
+	if (!restrictedModeTools(mode).includes(toolName)) {
+		return `Trustant blocked ${toolName}: it is not available in ${name} mode. ${change}`;
+	}
+	if (
+		toolName === "mcp" &&
+		managedMcpInvocation(toolName, input, knownServers)?.mode === "call"
+	) {
+		return `Trustant blocked an MCP tool call: ${name} mode can only list servers and tools. ${change}`;
+	}
+	if (
+		(toolName === "write" || toolName === "edit") &&
+		!isPlanFile(input.path, workspace, workingDirectory)
+	) {
+		return `Trustant blocked ${toolName}: Plan mode writes only ${PLAN_DIRECTORY}/<name>.md. ${change}`;
+	}
+	return undefined;
+}
+
+export function trustantModeSystemPrompt(
+	mode: TrustantPromptMode | undefined,
+): string {
+	const lines =
+		mode === "plan"
+			? [
+					"  The user selected Plan. Write the plan of the application; do not build it.",
+					`  Read the existing application first, then write or update one file, ${PLAN_DIRECTORY}/<short-kebab-case-name>.md. No other file can be changed, and shell commands and MCP tool calls are not available.`,
+					"  The plan says: the goal, the pages and what each does, the actions with their inputs and outputs, the data and services used, authentication when needed, the implementation steps in order, and how to check the result.",
+					"  Ask about a requirement only when the answer changes the plan. Finish with a short summary, the path of the plan, and the advice to select Build to implement it.",
+				]
+			: mode === "design"
+				? [
+						"  The user selected Design. Do not change the application: only reading is available.",
+					]
+				: mode === "build"
+					? [
+							`  The user selected Build. When they refer to a plan, read it in ${PLAN_DIRECTORY}/*.md and follow it.`,
+						]
+					: [
+							"  The selected mode could not be read, so only reading is available. Tell the user to send the message again.",
+						];
+	return [
+		`<trustant_mode name="${mode ?? "unknown"}" priority="mandatory">`,
+		"  This applies to the current message and replaces the mode of earlier ones.",
+		...lines,
+		"</trustant_mode>",
+	].join("\n");
+}
+
+/**
+ * Tools to declare for the next turn, and the Build tools to put back later.
+ * Tools that appeared during a restricted turn (MCP) are kept for Build.
+ */
+export function modeToolSelection(
+	mode: TrustantPromptMode | undefined,
+	active: string[],
+	buildTools: string[] | undefined,
+): { tools: string[]; buildTools: string[] | undefined } {
+	if (mode === "build") {
+		if (!buildTools) return { tools: active, buildTools: undefined };
+		const added = active.filter((name) => !READ_ONLY_TOOLS.includes(name));
+		return {
+			tools: [...new Set([...buildTools, ...added])],
+			buildTools: undefined,
+		};
+	}
+	return {
+		tools: restrictedModeTools(mode),
+		buildTools: buildTools ?? active,
+	};
+}
+
 interface BeforeProviderRequestEvent {
 	payload: unknown;
 }
@@ -1483,6 +1675,9 @@ export default function trustantRuntimeExtension(
 	const pendingAttempts = new Map<string, PendingToolAttempt>();
 	const semanticCircuit = new ManagedSemanticCircuit();
 	let repeatedStreamAborted = false;
+	// Fixed when a turn starts, so nothing can change it while tools run.
+	let turnMode: TrustantPromptMode | undefined = DEFAULT_TRUSTANT_PROMPT_MODE;
+	let buildTools: string[] | undefined;
 
 	pi.registerTool({
 		name: "trustant_runtime_status",
@@ -1569,8 +1764,18 @@ export default function trustantRuntimeExtension(
 		// user turn intentionally replace a failed strategy.
 		semanticCircuit.resetForUserTurn();
 		pendingAttempts.clear();
+		turnMode = readTrustantPromptMode();
+		if (turnMode !== "build" || buildTools) {
+			const selection = modeToolSelection(
+				turnMode,
+				pi.getActiveTools(),
+				buildTools,
+			);
+			buildTools = selection.buildTools;
+			pi.setActiveTools(selection.tools);
+		}
 		return {
-			systemPrompt: `${event.systemPrompt}\n\n${trustantRuntimeSystemPrompt(current)}`,
+			systemPrompt: `${event.systemPrompt}\n\n${trustantRuntimeSystemPrompt(current)}\n\n${trustantModeSystemPrompt(turnMode)}`,
 		};
 	});
 
@@ -1617,6 +1822,17 @@ export default function trustantRuntimeExtension(
 
 	pi.on("tool_call", async (event, ctx) => {
 		const current = loadTrustantRuntimeManifest(ctx.cwd);
+		const modeBlockReason = managedModeBlockReason(
+			turnMode,
+			event.toolName,
+			event.input,
+			current.workspace,
+			ctx.cwd,
+			current.requiredMcpServers,
+		);
+		if (modeBlockReason) {
+			return { block: true, reason: modeBlockReason };
+		}
 		const uncheckedMcpReason = managedUncheckedMcpToolBlockReason(
 			event.toolName,
 			event.parentToolCallId

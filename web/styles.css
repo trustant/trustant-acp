@@ -499,6 +499,20 @@ body {
 	opacity: 0.5;
 	cursor: default;
 }
+.composer .mode-select {
+	flex: 0 0 auto;
+	min-width: 5.6rem;
+}
+/* The mode picker is a field beside the text box, not an action. */
+.composer .mode-select .header-select-button {
+	height: var(--composer-row);
+	padding: 0 0.6rem;
+	border: 1px solid var(--border);
+}
+.composer .mode-select .header-select-button:hover:not(:disabled),
+.composer .mode-select .header-select-button[aria-expanded="true"] {
+	border-color: var(--accent);
+}
 .composer button.stop {
 	background: var(--danger);
 	min-width: 6.5rem;
@@ -747,7 +761,8 @@ body {
 .header-select.reasoning-select {
 	max-width: 9rem;
 }
-.topbar .header-select-button {
+.topbar .header-select-button,
+.composer .header-select-button {
 	display: flex;
 	align-items: center;
 	gap: 0.3rem;
