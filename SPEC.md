@@ -1213,8 +1213,11 @@ or developer-machine path.
   the app, or the file the Figma plugin saved. A template step keeps text only.
 - `server/figma.ts` calls only `api.figma.com`; the token comes from
   `TRUSTANT_FIGMA_TOKEN_FILE`, is not passed to the agent, and is redacted.
-- After Design saves a prototype, a card above the composer gives the steps to
-  draw it. It asks the framing Trustant page for the plugin and the connection
+- After Design saves a prototype, a card above the composer offers **Add to
+  context** (attaches it and selects Build) and gives the steps to draw it. Once
+  the plugin reports the link, it is added to the conversation. Links in
+  assistant messages open in a new tab.
+- The card asks the framing Trustant page for the plugin and the connection
   code with `{type: "trustant-figma", action: "plugin" | "code"}`; the answer is
   `{type: "trustant-figma-code", code | error}`, accepted from the parent only.
 

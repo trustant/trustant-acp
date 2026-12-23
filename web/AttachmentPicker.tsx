@@ -22,7 +22,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { DesignSummary } from "../server/designs";
 import type { FigmaFrame } from "../server/figma";
-import { IMAGE_TYPES, readFigmaResult, type Attachment } from "./attachments";
+import {
+	IMAGE_TYPES,
+	prototypeAttachment,
+	readFigmaResult,
+	type Attachment,
+} from "./attachments";
 import type { AcpTransport } from "./transport";
 
 interface AttachmentPickerProps {
@@ -104,18 +109,7 @@ export function AttachmentPicker({
 		});
 
 	const attachDesign = (id: string) =>
-		run(async () => {
-			const design = await transport.readDesign(id);
-			return {
-				kind: "prototype",
-				name: design.name,
-				design: { source: `design/${id}/design.json`, text: design.json },
-				images: design.images.map((image) => ({
-					...image,
-					mimeType: "image/png",
-				})),
-			};
-		});
+		run(() => prototypeAttachment(transport, id));
 
 	return (
 		<div className="modal-backdrop" onClick={onClose}>
@@ -211,18 +205,24 @@ export function AttachmentPicker({
 					{designs?.length ? (
 						<div className="session-list">
 							{designs.map((design) => (
-								<button
-									key={design.id}
-									className="session-resume"
-									disabled={busy}
-									onClick={() => void attachDesign(design.id)}
-								>
-									<span>{design.name}</span>
-									<small>
-										{design.screens.join(", ")}
-										{design.drawn ? "" : " (not drawn in Figma yet)"}
-									</small>
-								</button>
+								<React.Fragment key={design.id}>
+									<button
+										className="session-resume"
+										disabled={busy}
+										onClick={() => void attachDesign(design.id)}
+									>
+										<span>{design.name}</span>
+										<small>
+											{design.screens.join(", ")}
+											{design.drawn ? "" : " (not drawn in Figma yet)"}
+										</small>
+									</button>
+									{design.url && (
+										<a href={design.url} target="_blank" rel="noreferrer">
+											Open {design.name} in Figma
+										</a>
+									)}
+								</React.Fragment>
 							))}
 						</div>
 					) : (

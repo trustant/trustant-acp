@@ -588,6 +588,11 @@ body {
 	flex: 1;
 	color: var(--muted);
 }
+.design-card-actions {
+	display: flex;
+	gap: 1rem;
+	margin-top: 0.4rem;
+}
 .design-card ol {
 	margin: 0.5rem 0;
 	padding-left: 1.3rem;

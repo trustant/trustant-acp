@@ -26,6 +26,7 @@ import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	renameSync,
@@ -119,6 +120,11 @@ export type TrustantRedeployFetch = (
 interface ExtensionContext {
 	cwd: string;
 	abort(): void;
+	ui: { notify(message: string, type?: "info" | "warning" | "error"): void };
+}
+
+interface AgentEndEvent {
+	messages: { role?: string; stopReason?: string }[];
 }
 
 interface TrustantExtensionApi {
@@ -130,6 +136,13 @@ interface TrustantExtensionApi {
 			event: BeforeAgentStartEvent,
 			ctx: ExtensionContext,
 		) => Promise<{ systemPrompt: string } | undefined>,
+	): void;
+	on(
+		event: "agent_end",
+		handler: (
+			event: AgentEndEvent,
+			ctx: ExtensionContext,
+		) => Promise<void> | void,
 	): void;
 	on(
 		event: "message_start",
@@ -1491,9 +1504,10 @@ const DESIGN_FORMAT = [
 	"  A screen is {id, name, width, height, fill?, layout?, children}. ids are kebab-case; width and height are pixels, e.g. 1440x900 or 390x844.",
 	"  A node has type, name? and:",
 	"    frame: a box with children. text: text, fontSize?, fontWeight? (400, 500, 600 or 700), color?, textAlign? (left, center, right). rect and ellipse: shapes. svg: svg, one self-contained <svg> element for an icon or a simple illustration.",
-	'    every node: width?, height? (pixels, or "fill" or "hug" inside a layout), x?, y? (pixels in the parent, only when the parent has no layout), opacity? (0 to 1), linkTo? (the id of the screen a click opens).',
+	'    every node: width?, height? (pixels, or "fill" or "hug" inside a layout), x?, y? (pixels in the parent, only when the parent has no layout), opacity? (0 to 1), linkTo? (the id of the screen a click opens, also one you save later).',
 	"    frame, rect, ellipse: fill?, stroke?, strokeWidth?. frame, rect: radius?. Colours are #rrggbb or #rrggbbaa.",
 	'    layout? on a screen or frame: {direction: "row" or "column", gap?, padding? (a number, or [top, right, bottom, left]), align? (start, center, end), justify? (start, center, end, between)}.',
+	'  Example: {"id":"home","name":"Home","width":390,"height":844,"fill":"#fff7f0","layout":{"direction":"column","gap":16,"padding":24},"children":[{"type":"text","text":"Sugar Rush","fontSize":32,"fontWeight":700,"width":"fill"},{"type":"frame","width":"fill","fill":"#ff4e9b","radius":12,"linkTo":"cart","layout":{"direction":"row","padding":16,"justify":"center"},"children":[{"type":"text","text":"See the cart","color":"#ffffff"}]}]}',
 	`  Prefer layouts to x and y. Use real texts, not placeholders. At most ${MAX_DESIGN_SCREENS} screens and ${MAX_DESIGN_NODES} nodes. The font is Inter; photos are not available, use a filled rect.`,
 ];
 
@@ -1506,6 +1520,7 @@ const NODE_FIELDS: Record<string, string[]> = {
 	text: ["text", "fontSize", "fontWeight", "color", "textAlign"],
 	svg: ["svg"],
 };
+const LAYOUT_FIELDS = ["direction", "gap", "padding", "align", "justify"];
 const COMMON_FIELDS = [
 	"type",
 	"name",
@@ -1544,7 +1559,7 @@ export function designProblem(design: DesignRecord): string | undefined {
 		if (layout === undefined) return undefined;
 		if (!record(layout)) return `${at} must be an object`;
 		for (const key of Object.keys(layout)) {
-			if (!["direction", "gap", "padding", "align", "justify"].includes(key)) {
+			if (!LAYOUT_FIELDS.includes(key)) {
 				return `${at}.${key} is not a known field`;
 			}
 		}
@@ -1633,6 +1648,9 @@ export function designProblem(design: DesignRecord): string | undefined {
 		}
 		for (const key of Object.keys(node)) {
 			if (!fields.includes(key) && !COMMON_FIELDS.includes(key)) {
+				if (node.type === "frame" && LAYOUT_FIELDS.includes(key)) {
+					return `${at}.${key} belongs in ${at}.layout`;
+				}
 				return `${at}.${key} is not a field of ${String(node.type)}`;
 			}
 		}
@@ -1672,7 +1690,8 @@ export function designProblem(design: DesignRecord): string | undefined {
 				return `${at}.${key} must be a number from 0 to ${max}`;
 			}
 		}
-		if (node.linkTo !== undefined && !ids.includes(node.linkTo)) {
+		// The screen may be saved by a later call.
+		if (node.linkTo !== undefined && !id(node.linkTo)) {
 			return `${at}.linkTo must be the id of a screen`;
 		}
 		if (node.type === "text") {
@@ -1752,13 +1771,94 @@ export function designProblem(design: DesignRecord): string | undefined {
 	return undefined;
 }
 
-/** Validate a prototype and save it in design/<id>/design.json. */
+/** Accept what models often send: a screen as JSON text, or with a type. */
+function readScreen(value: unknown, index: number): unknown {
+	let screen = value;
+	if (typeof screen === "string") {
+		try {
+			screen = JSON.parse(screen);
+		} catch (error) {
+			throw new Error(
+				`The prototype was not saved: screens[${index}] is a text and not valid JSON (${(error as Error).message}). Send it as an object.`,
+			);
+		}
+	}
+	if (!screen || typeof screen !== "object" || Array.isArray(screen)) {
+		return screen;
+	}
+	const { type, ...rest } = screen as DesignRecord;
+	return type === "frame" || type === "screen" ? rest : screen;
+}
+
+/** Ids that linkTo names and no screen has. */
+function missingLinks(screens: DesignRecord[]): string[] {
+	const ids = new Set(screens.map((screen) => screen.id));
+	const missing = new Set<string>();
+	const visit = (nodes: unknown): void => {
+		if (!Array.isArray(nodes)) return;
+		for (const node of nodes as DesignRecord[]) {
+			if (node.linkTo !== undefined && !ids.has(node.linkTo)) {
+				missing.add(String(node.linkTo));
+			}
+			visit(node.children);
+		}
+	};
+	for (const screen of screens) visit(screen.children);
+	return [...missing];
+}
+
+function writeDesign(path: string, design: DesignRecord): void {
+	const json = `${JSON.stringify(design, null, 1)}\n`;
+	if (Buffer.byteLength(json) > MAX_DESIGN_BYTES) {
+		throw new Error("The prototype was not saved: it is larger than 1 MB.");
+	}
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(`${path}.tmp`, json);
+	renameSync(`${path}.tmp`, path);
+}
+
+/**
+ * The turn is over: its prototypes are complete, and the Figma plugin may draw
+ * them. Also called when a turn starts, for one that was killed.
+ */
+export function finishDesigns(workspace: string): void {
+	const root = join(realpathSync(workspace), "design");
+	let ids: string[];
+	try {
+		ids = readdirSync(root);
+	} catch {
+		return;
+	}
+	for (const id of ids) {
+		const path = join(root, id, "design.json");
+		if (!DESIGN_ID.test(id) || canonicalTarget(path) !== path) continue;
+		try {
+			const design = JSON.parse(readFileSync(path, "utf8")) as DesignRecord;
+			if (design.draft !== true) continue;
+			delete design.draft;
+			writeDesign(path, design);
+		} catch {
+			// Not a prototype that can be read: nothing to finish.
+		}
+	}
+}
+
+/**
+ * Add screens to design/<id>/design.json, replacing those with the same id.
+ * WHY one at a time: a whole prototype can exceed the model's output limit, and
+ * then all of it is lost. All saves of one turn are one revision, a draft until
+ * finishDesigns().
+ */
 export function saveDesign(
 	workspace: string,
 	input: DesignRecord,
 	now = new Date(),
-): { path: string; revision: number } {
-	const problem = designProblem(input);
+): { path: string; revision: number; screens: string[]; missing: string[] } {
+	const { removeScreens, ...given } = input;
+	if (Array.isArray(given.screens)) {
+		given.screens = given.screens.map(readScreen);
+	}
+	const problem = designProblem(given);
 	if (problem) throw new Error(`The prototype was not saved: ${problem}.`);
 	const id = String(input.id);
 	const root = realpathSync(workspace);
@@ -1770,34 +1870,45 @@ export function saveDesign(
 			`The prototype was not saved: design/${id} contains a symbolic link.`,
 		);
 	}
-	let revision = 1;
+	let previous: DesignRecord = {};
 	try {
-		const previous = JSON.parse(readFileSync(path, "utf8")) as {
-			revision?: unknown;
-		};
-		revision = (Number(previous.revision) || 0) + 1;
+		const found: unknown = JSON.parse(readFileSync(path, "utf8"));
+		if (found && typeof found === "object") previous = found as DesignRecord;
 	} catch {
 		// New, or not readable: start again from 1.
 	}
-	const json = `${JSON.stringify(
-		{
-			version: 1,
-			id,
-			name: input.name,
-			revision,
-			updatedAt: now.toISOString(),
-			screens: input.screens,
-		},
-		null,
-		1,
-	)}\n`;
-	if (Buffer.byteLength(json) > MAX_DESIGN_BYTES) {
-		throw new Error("The prototype was not saved: it is larger than 1 MB.");
+	const revision =
+		(Number(previous.revision) || 0) + (previous.draft === true ? 0 : 1);
+	const removed = Array.isArray(removeScreens) ? removeScreens : [];
+	const screens = (
+		Array.isArray(previous.screens) ? (previous.screens as DesignRecord[]) : []
+	).filter((screen) => !removed.includes(screen?.id));
+	for (const screen of given.screens as DesignRecord[]) {
+		const at = screens.findIndex((saved) => saved?.id === screen.id);
+		if (at < 0) screens.push(screen);
+		else screens[at] = screen;
 	}
-	mkdirSync(directory, { recursive: true });
-	writeFileSync(`${path}.tmp`, json);
-	renameSync(`${path}.tmp`, path);
-	return { path: `design/${id}/design.json`, revision };
+	const whole = designProblem({ ...given, screens });
+	if (whole) {
+		throw new Error(
+			`The prototype was not saved. With the screens saved before: ${whole}.`,
+		);
+	}
+	writeDesign(path, {
+		version: 1,
+		id,
+		name: given.name,
+		revision,
+		draft: true,
+		updatedAt: now.toISOString(),
+		screens,
+	});
+	return {
+		path: `design/${id}/design.json`,
+		revision,
+		screens: screens.map((screen) => String(screen.id)),
+		missing: missingLinks(screens),
+	};
 }
 
 /** Tools declared to the model in a mode; undefined is an unreadable mode. */
@@ -1907,9 +2018,11 @@ export function trustantModeSystemPrompt(
 			: mode === "design"
 				? [
 						"  The user selected Design. Make a prototype of the screens; do not change the application.",
-						`  Read the application and ${PLAN_DIRECTORY}/*.md when they help, design every screen the request needs, and call ${DESIGN_TOOL} once with all of them. When it reports a problem, correct that field and call it again. To change a prototype, read design/<id>/design.json and save it whole with the same id.`,
+						`  Read the application and ${PLAN_DIRECTORY}/*.md when they help, and choose the style and the list of screens in a few sentences: two to four screens, unless the user asks for more.`,
+						`  Then call ${DESIGN_TOOL} for the first screen right away, and again for each other screen, one screen per call, all with the same id. Never write or measure a screen in your reasoning or in the reply first: the call is the draft, it can be saved again, and long drafts hit the output limit and are lost. Layouts do the measuring. Keep a screen to about 20 to 40 nodes, with short svg icons.`,
+						"  When the tool reports a problem, correct that field and call it again. To change a prototype, read design/<id>/design.json and save only the screens that change; removeScreens drops screens.",
 						...DESIGN_FORMAT,
-						"  Finish with one or two sentences on the screens. Trustant then shows the user how to draw the prototype in Figma: do not explain Figma, and do not say that it is already there.",
+						"  Finish with one or two sentences on the screens. The Trustant plugin draws the prototype in the user's Figma after your answer, and the chat shows how and the link: do not explain that.",
 					]
 				: mode === "build"
 					? [
@@ -1922,6 +2035,7 @@ export function trustantModeSystemPrompt(
 		`<trustant_mode name="${mode ?? "unknown"}" priority="mandatory">`,
 		"  This applies to the current message and replaces the mode of earlier ones.",
 		...lines,
+		"  Prototypes made in Design are in design/<id>/design.json. The Trustant plugin draws them in Figma, when it is open there, and saves the link as url in design/<id>/result.json. When the user asks where a prototype is, give that link; without it, say that it is drawn as soon as the plugin is open and connected in Figma.",
 		"</trustant_mode>",
 	].join("\n");
 }
@@ -2034,6 +2148,7 @@ export default function trustantRuntimeExtension(
 	// Fixed when a turn starts, so nothing can change it while tools run.
 	let turnMode: TrustantPromptMode | undefined = DEFAULT_TRUSTANT_PROMPT_MODE;
 	let buildTools: string[] | undefined;
+	let designSaved = false;
 
 	pi.registerTool({
 		name: "trustant_runtime_status",
@@ -2114,18 +2229,25 @@ export default function trustantRuntimeExtension(
 		name: DESIGN_TOOL,
 		label: "Save prototype",
 		description:
-			"Save the prototype made in Design mode, all screens together. The format is in the Design mode instructions.",
+			"Save one screen of the prototype made in Design mode. Screens with other ids are kept. The format is in the Design mode instructions.",
 		parameters: {
 			type: "object",
 			properties: {
 				id: {
 					type: "string",
-					description: "Short kebab-case name; the same id replaces it",
+					description: "Short kebab-case name of the prototype, the same in every call",
 				},
 				name: { type: "string", description: "Name shown to the user" },
 				screens: {
 					type: "array",
-					items: { type: "object", additionalProperties: true },
+					description: "The screen to add or replace, normally one",
+					// Checked by designProblem(), whose messages the model can act on.
+					items: {},
+				},
+				removeScreens: {
+					type: "array",
+					description: "Ids of saved screens to drop",
+					items: { type: "string" },
 				},
 			},
 			required: ["id", "name", "screens"],
@@ -2139,11 +2261,16 @@ export default function trustantRuntimeExtension(
 				loadTrustantRuntimeManifest().workspace,
 				params,
 			);
+			designSaved = true;
 			return {
 				content: [
 					{
 						type: "text",
-						text: `Saved ${saved.path}, revision ${saved.revision}.`,
+						text:
+							`Saved. ${saved.path} now has: ${saved.screens.join(", ")}.` +
+							(saved.missing.length > 0
+								? ` Links lead to screens not saved yet: ${saved.missing.join(", ")}.`
+								: ""),
 					},
 				],
 				details: saved,
@@ -2162,6 +2289,8 @@ export default function trustantRuntimeExtension(
 		semanticCircuit.resetForUserTurn();
 		pendingAttempts.clear();
 		turnMode = readTrustantPromptMode();
+		designSaved = false;
+		finishDesigns(current.workspace);
 		const active = pi.getActiveTools();
 		const selection = modeToolSelection(turnMode, active, buildTools);
 		buildTools = selection.buildTools;
@@ -2171,6 +2300,19 @@ export default function trustantRuntimeExtension(
 		return {
 			systemPrompt: `${event.systemPrompt}\n\n${trustantRuntimeSystemPrompt(current)}\n\n${trustantModeSystemPrompt(turnMode)}`,
 		};
+	});
+
+	pi.on("agent_end", (event, ctx) => {
+		if (turnMode !== "design") return;
+		finishDesigns(manifest.workspace);
+		const last = event.messages.filter((m) => m.role === "assistant").pop();
+		// WHY: ACP has no such stop reason here, so the chat would just go quiet.
+		if (last?.stopReason === "length") {
+			ctx.ui.notify(
+				`\n\nThe model reached its output limit before finishing. ${designSaved ? "The screens saved so far are kept." : "No screen was saved, so there is nothing to draw in Figma yet."} Send "continue", or choose another model.`,
+				"warning",
+			);
+		}
 	});
 
 	pi.on("message_start", (event) => {

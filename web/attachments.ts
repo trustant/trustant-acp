@@ -17,6 +17,7 @@
 
 /** What can be attached to a Build message (trustant/trustant#343). */
 import type { PromptContent } from "../src/types/chat";
+import type { AcpTransport } from "./transport";
 
 export interface AttachedImage {
 	name: string;
@@ -64,6 +65,23 @@ const attribute = (value: string): string =>
  * The message and its attachments as one prompt. Without `vision` the pictures
  * are left out: the provider would refuse the whole message.
  */
+/** A prototype as an attachment, with its pictures once it is drawn. */
+export async function prototypeAttachment(
+	transport: Pick<AcpTransport, "readDesign">,
+	id: string,
+): Promise<Omit<Attachment, "id">> {
+	const design = await transport.readDesign(id);
+	return {
+		kind: "prototype",
+		name: design.name,
+		design: { source: `design/${id}/design.json`, text: design.json },
+		images: design.images.map((image) => ({
+			...image,
+			mimeType: "image/png",
+		})),
+	};
+}
+
 export function promptWithAttachments(
 	text: string,
 	attachments: Attachment[],

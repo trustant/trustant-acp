@@ -55,6 +55,7 @@ import {
 	imageProblem,
 	MAX_ATTACHMENTS,
 	promptWithAttachments,
+	prototypeAttachment,
 	readImage,
 	type Attachment,
 } from "./attachments";
@@ -120,6 +121,23 @@ import {
 	classifySendError,
 	type ProviderNotice,
 } from "./provider-error";
+
+const DESIGN_POLL_MS = 3_000;
+
+/** The chat is framed by Trustant: a link must not replace it. */
+function ExternalLink({
+	href,
+	children,
+}: {
+	href?: string;
+	children?: React.ReactNode;
+}): React.ReactElement {
+	return (
+		<a href={href} target="_blank" rel="noreferrer">
+			{children}
+		</a>
+	);
+}
 
 // ---- view model -----------------------------------------------------------
 
@@ -1153,6 +1171,51 @@ export function ChatApp(): React.ReactElement {
 				setError(String((e as Error).message ?? e));
 			}
 		}
+	};
+
+	// The plugin reports to Trustant, not to this page. Look until the drawing
+	// has its link, then leave the link in the conversation.
+	useEffect(() => {
+		if (!savedDesign || savedDesign.url) return;
+		const timer = window.setInterval(() => {
+			transport
+				.listDesigns()
+				.then((found) => {
+					const now = found.find((d) => d.id === savedDesign.id);
+					if (
+						!now ||
+						(now.drawn === savedDesign.drawn &&
+							now.revision === savedDesign.revision &&
+							now.url === savedDesign.url)
+					) {
+						return;
+					}
+					setSavedDesign(now);
+					if (!now.url) return;
+					const name = now.name.replace(/[\\`*_[\]<>]/g, "");
+					setTurns((prev) => [
+						...prev,
+						{
+							kind: "assistant",
+							id: nextId("design"),
+							text: `**${name}** is drawn in Figma: [open it](${now.url})`,
+							thoughts: "",
+						},
+					]);
+				})
+				.catch(() => {});
+		}, DESIGN_POLL_MS);
+		return () => window.clearInterval(timer);
+	}, [savedDesign]);
+
+	const addDesignToContext = async (id: string) => {
+		if (attachments.length >= MAX_ATTACHMENTS) {
+			throw new Error(`A message can have ${MAX_ATTACHMENTS} attachments.`);
+		}
+		attach(await prototypeAttachment(transport, id));
+		// Prototypes are for building.
+		choosePromptMode("build");
+		setSavedDesign(null);
 	};
 
 	const send = useCallback(async () => {
@@ -2707,7 +2770,7 @@ export function ChatApp(): React.ReactElement {
 					key={`${savedDesign.id}-${savedDesign.revision}`}
 					design={savedDesign}
 					transport={transport}
-					onChange={setSavedDesign}
+					onAddToContext={() => addDesignToContext(savedDesign.id)}
 					onClose={() => setSavedDesign(null)}
 				/>
 			)}
@@ -2992,7 +3055,7 @@ function TurnView({
 					<div className="bubble markdown">
 						<ReactMarkdown
 							remarkPlugins={[remarkGfm]}
-							components={{ pre: CopyablePre }}
+							components={{ pre: CopyablePre, a: ExternalLink }}
 						>
 							{turn.text}
 						</ReactMarkdown>

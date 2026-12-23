@@ -15,12 +15,13 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync } from "fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { describe, expect, it, vi } from "vitest";
 import {
 	designProblem,
+	finishDesigns,
 	managedModeBlockReason,
 	modeToolSelection,
 	saveDesign,
@@ -58,7 +59,7 @@ describe("prototype format", () => {
 	it.each([
 		[design([node({ fill: "red" })]), "screens[0].children[0].fill"],
 		[design([node({ colour: "#fff" })]), "children[0].colour is not a field of rect"],
-		[design([node({ linkTo: "gone" })]), "children[0].linkTo"],
+		[design([node({ linkTo: "No Id" })]), "children[0].linkTo"],
 		[design([{ type: "rect", width: 1 }]), "children[0].height is required"],
 		[design([{ type: "toString" }]), "children[0].type must be one of"],
 		[design([{ type: "frame", width: 9, height: 9, children: [node({ width: "fill" })] }]), "children[0].children[0].width can be fill only"],
@@ -81,13 +82,43 @@ describe("prototype format", () => {
 });
 
 describe("saving a prototype", () => {
-	it("writes a new revision each time, readable by the chat", () => {
+	it("adds screens one at a time, as one revision for each turn", () => {
 		const app = realpathSync(mkdtempSync(join(tmpdir(), "save-")));
-		expect(saveDesign(app, design()).revision).toBe(1);
-		expect(saveDesign(app, design())).toEqual({ path: "design/shop/design.json", revision: 2 });
-		expect(JSON.parse(readFileSync(join(app, "design/shop/design.json"), "utf8"))).toMatchObject({ version: 1, id: "shop", revision: 2 });
-		expect(listDesigns(app)).toMatchObject([{ id: "shop", revision: 2, drawn: false, screens: ["Home", "Cart"] }]);
+		const [home, cart] = design([node({ linkTo: "cart" })]).screens;
+		const saved = () => JSON.parse(readFileSync(join(app, "design/shop/design.json"), "utf8"));
+		expect(saveDesign(app, design([], { screens: [home] }))).toEqual({
+			path: "design/shop/design.json", revision: 1, screens: ["home"], missing: ["cart"],
+		});
+		expect(saveDesign(app, design([], { screens: [cart] }))).toMatchObject({ revision: 1, screens: ["home", "cart"], missing: [] });
+		expect(saved()).toMatchObject({ version: 1, id: "shop", revision: 1, draft: true });
+		finishDesigns(app);
+		expect(saved().draft).toBeUndefined();
+		expect(listDesigns(app)).toMatchObject([{ id: "shop", revision: 1, drawn: false, screens: ["Home", "Cart"] }]);
+
+		// The next turn changes one screen and drops the other.
+		expect(saveDesign(app, design([], { screens: [{ ...home, name: "Start" }], removeScreens: ["cart"] }))).toMatchObject({ revision: 2, screens: ["home"] });
+		expect(saved().screens[0].name).toBe("Start");
 		expect(() => saveDesign(app, design([node({ fill: 1 })]))).toThrow(/not saved: screens\[0\]/);
+		for (let i = 0; i < 8; i++) saveDesign(app, design([], { screens: [{ ...cart, id: `s${i}` }] }));
+		expect(() => saveDesign(app, design([], { screens: [{ ...cart, id: "s9" }] }))).toThrow(/saved before: screens: at most 9/);
+	});
+
+	it("accepts a screen as text or with a type, and says where padding goes", () => {
+		const app = realpathSync(mkdtempSync(join(tmpdir(), "save-")));
+		const [home] = design().screens;
+		expect(saveDesign(app, design([], { screens: [JSON.stringify({ ...home, type: "frame" })] })).screens).toEqual(["home"]);
+		expect(() => saveDesign(app, design([], { screens: ["{\"id\":"] }))).toThrow(/screens\[0\] is a text and not valid JSON/);
+		expect(designProblem(design([{ type: "frame", width: 9, height: 9, padding: 4 }]))).toBe("screens[0].children[0].padding belongs in screens[0].children[0].layout");
+	});
+
+	it("gives the link of the drawing only when it is one of Figma's", () => {
+		const app = realpathSync(mkdtempSync(join(tmpdir(), "save-")));
+		saveDesign(app, design());
+		const url = "https://www.figma.com/design/AbC123?node-id=1-2";
+		for (const [revision, given, expected] of [[1, url, url], [1, "https://evil.test/", undefined], [1, "javascript:alert(1)", undefined], [2, url, undefined]]) {
+			writeFileSync(join(app, "design/shop/result.json"), JSON.stringify({ revision, url: given }));
+			expect(listDesigns(app)[0].url).toBe(expected);
+		}
 	});
 
 	it("does not follow a linked folder", () => {

@@ -30,6 +30,8 @@ export interface DesignSummary {
 	revision: number;
 	updatedAt: string;
 	drawn: boolean;
+	/** The drawing in Figma, when the plugin could tell its file. */
+	url?: string;
 }
 export interface DesignContent extends DesignSummary {
 	json: string;
@@ -38,6 +40,8 @@ export interface DesignContent extends DesignSummary {
 
 const ID = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const FIGMA_URL =
+	/^https:\/\/www\.figma\.com\/design\/[A-Za-z0-9]+(?:\?node-id=[\w%-]+)?$/;
 const MAX_IMAGES = 9;
 
 function readRegular(path: string): Buffer | undefined {
@@ -84,6 +88,10 @@ function summary(dir: string, id: string): DesignSummary | undefined {
 	const design = readObject(join(dir, "design.json"));
 	if (design?.version !== 1 || !Array.isArray(design.screens)) return undefined;
 	const revision = Number(design.revision) || 1;
+	const result = readObject(join(dir, "result.json"));
+	// A picture of an older revision would show the agent the wrong thing.
+	const drawn = result?.revision === revision;
+	const url = drawn ? String(result?.url ?? "") : "";
 	return {
 		id,
 		name: String(design.name ?? id),
@@ -92,8 +100,9 @@ function summary(dir: string, id: string): DesignSummary | undefined {
 		),
 		revision,
 		updatedAt: String(design.updatedAt ?? ""),
-		// A picture of an older revision would show the agent the wrong thing.
-		drawn: readObject(join(dir, "result.json"))?.revision === revision,
+		drawn,
+		// The file may come from a pulled repository.
+		...(FIGMA_URL.test(url) ? { url } : {}),
 	};
 }
 

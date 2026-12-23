@@ -16,7 +16,7 @@
  */
 
 /** Shown after Design mode saved a prototype: how to draw it in Figma. */
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import type { DesignSummary } from "../server/designs";
 import {
 	downloadFigmaPlugin,
@@ -25,39 +25,29 @@ import {
 } from "./figma-bridge";
 import type { AcpTransport } from "./transport";
 
-const POLL_MS = 5_000;
-
 export function DesignCard({
 	design,
 	transport,
-	onChange,
+	onAddToContext,
 	onClose,
 }: {
 	design: DesignSummary;
 	transport: AcpTransport;
-	onChange: (design: DesignSummary) => void;
+	onAddToContext: () => Promise<void>;
 	onClose: () => void;
 }): React.ReactElement {
 	const [code, setCode] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const framed = figmaHostAvailable();
 
-	// The plugin reports to Trustant, not to this page.
-	useEffect(() => {
-		if (design.drawn) return;
-		const timer = window.setInterval(() => {
-			transport
-				.listDesigns()
-				.then((found) => {
-					const now = found.find((d) => d.id === design.id);
-					if (now && (now.drawn || now.revision !== design.revision)) {
-						onChange(now);
-					}
-				})
-				.catch(() => {});
-		}, POLL_MS);
-		return () => window.clearInterval(timer);
-	}, [design, transport, onChange]);
+	const addToContext = async () => {
+		setError(null);
+		try {
+			await onAddToContext();
+		} catch (e) {
+			setError(String((e as Error).message ?? e));
+		}
+	};
 
 	const askCode = async () => {
 		setError(null);
@@ -98,10 +88,29 @@ export function DesignCard({
 					×
 				</button>
 			</div>
+			<div className="design-card-actions">
+				<button type="button" onClick={() => void addToContext()}>
+					Add to context
+				</button>
+				{design.url && (
+					<a href={design.url} target="_blank" rel="noreferrer">
+						Open in Figma
+					</a>
+				)}
+			</div>
 			{design.drawn ? (
-				<p>Select Build and attach it with + to make the application.</p>
+				!design.url && (
+					<p>
+						For a link here, paste the link of the Figma file in the Trustant
+						plugin.
+					</p>
+				)
 			) : (
 				<>
+					<p>
+						If the Trustant plugin is open and connected in Figma, it draws this
+						by itself in a few seconds. Otherwise:
+					</p>
 					<ol>
 						<li>
 							<a
