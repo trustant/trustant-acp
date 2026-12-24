@@ -42,6 +42,12 @@ import type {
 import { AcpTransport, type AgentInfo } from "./transport";
 import { HeaderSelect } from "./HeaderSelect";
 import { onAgentInstalled, requestAgentInstall } from "./install-bridge";
+import {
+	mergeDesigns,
+	onDesignsAdded,
+	promptWithDesigns,
+	type AddedDesign,
+} from "./design-bridge";
 import { modelChoicesForAgent } from "./model-options";
 import { copyText } from "./clipboard";
 import {
@@ -110,6 +116,8 @@ interface UserTurn {
 	kind: "user";
 	id: string;
 	text: string;
+	/** Names of the designs sent with it. */
+	designs?: string[];
 }
 interface AssistantTurn {
 	kind: "assistant";
@@ -922,6 +930,7 @@ export function ChatApp(): React.ReactElement {
 			nodeId: string,
 			prompt: string,
 			advance: boolean,
+			designs: AddedDesign[] = [],
 		): Promise<NotebookRunResult> => {
 			const sessionId = sessionRef.current;
 			// WHY (trustant/trustant#315): these refusals used to be silent, so a
@@ -991,7 +1000,7 @@ export function ChatApp(): React.ReactElement {
 				);
 			try {
 				const stopReason = await transport.sendPrompt(sessionId, [
-					{ type: "text", text: prompt },
+					{ type: "text", text: promptWithDesigns(prompt, designs) },
 				]);
 				// A cancelled turn resolves normally, so stop()'s recorded intent
 				// counts as well as the stop reason. A turn that streamed nothing
@@ -1048,6 +1057,17 @@ export function ChatApp(): React.ReactElement {
 		[],
 	);
 
+	// Designs from the Designs tab of the host page, for the next message.
+	const [designs, setDesigns] = useState<AddedDesign[]>([]);
+	useEffect(
+		() =>
+			onDesignsAdded((added) => {
+				setDesigns((current) => mergeDesigns(current, added));
+				textareaRef.current?.focus();
+			}),
+		[],
+	);
+
 	const send = useCallback(async () => {
 		const submission = classifyComposerSubmission(input);
 		const text = submission.display;
@@ -1055,6 +1075,11 @@ export function ChatApp(): React.ReactElement {
 		if (!text || !sessionId || running) return;
 		setInput("");
 		resetPromptHistory();
+		// A shell command does not reach the agent: its designs wait.
+		const sent = submission.kind === "shell" ? [] : designs;
+		if (sent.length > 0) setDesigns([]);
+		const keepDesigns = () =>
+			setDesigns((current) => mergeDesigns(sent, current));
 		if (notebook) {
 			// WHY: prompts are edited in place on the node now, so composer input
 			// while a template is loaded is always an ad-hoc step.
@@ -1076,12 +1101,25 @@ export function ChatApp(): React.ReactElement {
 						}
 					: state,
 			);
-			await executeNotebookNode(inputNode.id, text, false);
+			const result = await executeNotebookNode(
+				inputNode.id,
+				text,
+				false,
+				sent,
+			);
+			if (result === "failed") keepDesigns();
 			return;
 		}
 		setTurns((prev) => [
 			...prev,
-			{ kind: "user", id: `u-${prev.length}`, text },
+			{
+				kind: "user",
+				id: `u-${prev.length}`,
+				text,
+				...(sent.length > 0
+					? { designs: sent.map((design) => design.name) }
+					: {}),
+			},
 		]);
 		setRunning(true);
 		chatPromptInFlightRef.current = true;
@@ -1114,7 +1152,7 @@ export function ChatApp(): React.ReactElement {
 				]);
 			} else {
 				await transport.sendPrompt(sessionId, [
-					{ type: "text", text: submission.prompt },
+					{ type: "text", text: promptWithDesigns(submission.prompt, sent) },
 				]);
 			}
 		} catch (e) {
@@ -1129,6 +1167,7 @@ export function ChatApp(): React.ReactElement {
 					},
 				]);
 			} else {
+				keepDesigns();
 				reportSendError(message);
 			}
 		} finally {
@@ -1143,7 +1182,14 @@ export function ChatApp(): React.ReactElement {
 				timestamp: new Date().toISOString(),
 			});
 		}
-	}, [input, resetPromptHistory, running, notebook, executeNotebookNode]);
+	}, [
+		input,
+		designs,
+		resetPromptHistory,
+		running,
+		notebook,
+		executeNotebookNode,
+	]);
 
 	const navigateComposerHistory = useCallback(
 		(e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
@@ -2536,6 +2582,25 @@ export function ChatApp(): React.ReactElement {
 				</div>
 			)}
 
+			{designs.length > 0 && (
+				<ul className="designs" aria-label="Designs for the next message">
+					{designs.map((design) => (
+						<li key={design.image} title={design.name}>
+							<span>{design.name}</span>
+							<button
+								aria-label={`Remove ${design.name}`}
+								onClick={() =>
+									setDesigns((current) =>
+										current.filter((d) => d.image !== design.image),
+									)
+								}
+							>
+								×
+							</button>
+						</li>
+					))}
+				</ul>
+			)}
 			<footer className="composer">
 				<textarea
 					ref={textareaRef}
@@ -2687,6 +2752,15 @@ function TurnView({
 		return (
 			<div className="turn user">
 				<div className="bubble">{turn.text}</div>
+				{turn.designs && (
+					<ul className="designs" aria-label="Designs sent">
+						{turn.designs.map((name, index) => (
+							<li key={index} title={name}>
+								<span>{name}</span>
+							</li>
+						))}
+					</ul>
+				)}
 				<div className="turn-actions">
 					<CopyAction text={turn.text} />
 					{onPin && (
