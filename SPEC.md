@@ -1196,6 +1196,16 @@ or developer-machine path.
   reasoning, tool, permission, and notebook updates.
 - Returning near the bottom re-enables output following automatically.
 
+## Designs in a message (trustant/trustant#355)
+
+- The framing Trustant page posts `{type: "trustant-add-designs", designs:
+  [{name, image, description}]}` (`web/design-bridge.ts`). It is accepted from
+  the parent only, and only with paths `design/<file>/<frame>.png` and `.md`.
+- The designs show as removable chips above the composer, at most 10. Sending
+  adds their paths to the prompt, not their contents, and clears them; they come
+  back when sending fails. `!commands` leave them waiting. The sent turn shows
+  their names, and a template step keeps its text only.
+
 ## Header actions
 
 - TruACP renders configuration, new-session, session-history, notebook, and

@@ -457,6 +457,43 @@ body {
 }
 
 /* composer */
+/* Designs sent with a message (trustant/trustant#355). */
+.designs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.4rem;
+	margin: 0;
+	padding: 0.5rem 0.9rem;
+	list-style: none;
+}
+.turn .designs {
+	justify-content: flex-end;
+	padding: 0.3rem 0 0;
+}
+.designs li {
+	display: flex;
+	align-items: center;
+	gap: 0.3rem;
+	max-width: 16rem;
+	padding: 0.2rem 0.6rem;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg-alt);
+	font-size: 0.8rem;
+}
+.designs span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.designs button {
+	padding: 0 0.2rem;
+	border: none;
+	background: none;
+	color: var(--muted);
+	font-size: 1rem;
+	cursor: pointer;
+}
 .composer {
 	display: flex;
 	gap: 0.6rem;
